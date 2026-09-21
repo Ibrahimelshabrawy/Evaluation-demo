@@ -1,0 +1,63 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Team {
+  id                 String    @id @default(uuid())
+  name               String
+  supervisingDoctors String[]
+  teachingAssistants String[]
+  students           Student[]
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+}
+
+model Student {
+  id          String              @id @default(uuid())
+  studentId   String              @unique
+  name        String
+  teamId      String
+  team        Team                @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  evaluations StudentEvaluation[]
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+}
+
+model Evaluation {
+  id        String                @id @default(uuid())
+  name      String
+  period    String
+  createdBy String
+  criteria  EvaluationCriterion[]
+  createdAt DateTime              @default(now())
+  updatedAt DateTime              @updatedAt
+}
+
+model EvaluationCriterion {
+  id           String              @id @default(uuid())
+  evaluationId String
+  name         String
+  maxScore     Float
+  order        Int                 @default(0)
+  evaluation   Evaluation          @relation(fields: [evaluationId], references: [id], onDelete: Cascade)
+  scores       StudentEvaluation[]
+  createdAt    DateTime            @default(now())
+  updatedAt    DateTime            @updatedAt
+}
+
+model StudentEvaluation {
+  id          String              @id @default(uuid())
+  studentId   String
+  criterionId String
+  score       Float
+  student     Student             @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  criterion   EvaluationCriterion @relation(fields: [criterionId], references: [id], onDelete: Cascade)
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+
+  @@unique([studentId, criterionId])
+}
