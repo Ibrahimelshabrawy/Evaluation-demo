@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import {
+  CommitteeAssignment,
   EvaluationCriterion,
   ScoreEntry,
   StudentScoreRow,
@@ -10,8 +11,15 @@ import {
   CheckCircle,
   AlertTriangle,
   RotateCcw,
+  Lock,
+  Users,
+  UserCheck,
 } from 'lucide-react';
-import { evaluationService } from '../../api/evaluationService';
+import { useEvaluationStore } from '../../context/EvaluationContext';
+import {
+  formatScoreDisplay,
+  resolveCriterionOwner,
+} from '../../utils/committeeCalculations';
 
 interface DynamicEvaluationTableProps {
   teamId: string;
@@ -20,6 +28,7 @@ interface DynamicEvaluationTableProps {
   evaluationName: string;
   criteria: EvaluationCriterion[];
   initialStudents: StudentScoreRow[];
+  teamAssignments?: CommitteeAssignment[];
   onScoresSaved?: () => void;
 }
 
@@ -30,9 +39,12 @@ export const DynamicEvaluationTable: React.FC<DynamicEvaluationTableProps> = ({
   evaluationName,
   criteria,
   initialStudents,
+  teamAssignments = [],
   onScoresSaved,
 }) => {
-  // Local state for all cell inputs: [studentId][criterionId] -> string representation (to handle empty cells)
+  const { state, saveDoctorScores, downloadEvaluationExport } = useEvaluationStore();
+
+  // Local state for Doctor-owned cell inputs: [studentId][criterionId] -> string representation
   const [scoresMap, setScoresMap] = useState<Record<string, Record<string, string>>>({});
   const [initialSnapshot, setInitialSnapshot] = useState<string>('');
   const [isSaving, setIsSaving] = useState(false);
@@ -40,12 +52,19 @@ export const DynamicEvaluationTable: React.FC<DynamicEvaluationTableProps> = ({
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
+  const doctorCriteria = criteria.filter(
+    (c) => resolveCriterionOwner(c, state.criterionOwners) === 'doctor',
+  );
+
   // Sync state whenever initialStudents or criteria changes
   useEffect(() => {
     const newMap: Record<string, Record<string, string>> = {};
     initialStudents.forEach((student) => {
       newMap[student.id] = {};
       criteria.forEach((crit) => {
+        if (resolveCriterionOwner(crit, state.criterionOwners) !== 'doctor') {
+          return;
+        }
         const val = student.scores[crit.id];
         newMap[student.id][crit.id] =
           val !== null && val !== undefined ? String(val) : '';
@@ -56,7 +75,7 @@ export const DynamicEvaluationTable: React.FC<DynamicEvaluationTableProps> = ({
     setInitialSnapshot(JSON.stringify(newMap));
     setSaveSuccess(false);
     setSaveError(null);
-  }, [initialStudents, criteria, evaluationId]);
+  }, [initialStudents, criteria, evaluationId, state.criterionOwners]);
 
   const hasUnsavedChanges = JSON.stringify(scoresMap) !== initialSnapshot;
 
@@ -87,9 +106,9 @@ export const DynamicEvaluationTable: React.FC<DynamicEvaluationTableProps> = ({
     setSaveError(null);
     setSaveSuccess(false);
 
-    // Validate scores: cannot be negative or exceed maxScore
+    // Validate Doctor-owned scores: cannot be negative or exceed maxScore
     for (const student of initialStudents) {
-      for (const crit of criteria) {
+      for (const crit of doctorCriteria) {
         const raw = scoresMap[student.id]?.[crit.id];
         if (raw !== undefined && raw.trim() !== '') {
           const num = parseFloat(raw);
@@ -118,7 +137,7 @@ export const DynamicEvaluationTable: React.FC<DynamicEvaluationTableProps> = ({
       const entries: ScoreEntry[] = [];
 
       initialStudents.forEach((student) => {
-        criteria.forEach((crit) => {
+        doctorCriteria.forEach((crit) => {
           const raw = scoresMap[student.id]?.[crit.id];
           const score =
             raw !== undefined && raw.trim() !== '' ? parseFloat(raw) : null;
@@ -130,7 +149,7 @@ export const DynamicEvaluationTable: React.FC<DynamicEvaluationTableProps> = ({
         });
       });
 
-      await evaluationService.saveScores(teamId, evaluationId, entries);
+      await saveDoctorScores(teamId, evaluationId, entries);
       setInitialSnapshot(JSON.stringify(scoresMap));
       setSaveSuccess(true);
       if (onScoresSaved) onScoresSaved();
@@ -138,8 +157,8 @@ export const DynamicEvaluationTable: React.FC<DynamicEvaluationTableProps> = ({
       setTimeout(() => {
         setSaveSuccess(false);
       }, 4000);
-    } catch (err: any) {
-      setSaveError(err.message || 'Failed to save scores to database');
+    } catch (err: unknown) {
+      setSaveError(err instanceof Error ? err.message : 'Failed to save scores');
     } finally {
       setIsSaving(false);
     }
@@ -148,13 +167,22 @@ export const DynamicEvaluationTable: React.FC<DynamicEvaluationTableProps> = ({
   const handleDownloadExcel = async () => {
     try {
       setIsDownloading(true);
-      const filename = `${teamName}_${evaluationName}.xlsx`;
-      await evaluationService.downloadExcel(teamId, evaluationId, filename);
-    } catch (err: any) {
-      setSaveError(err.message || 'Failed to generate Excel file');
+      await downloadEvaluationExport(teamId, evaluationId);
+    } catch (err: unknown) {
+      setSaveError(err instanceof Error ? err.message : 'Failed to generate export file');
     } finally {
       setIsDownloading(false);
     }
+  };
+
+  const getCommitteeCellStatus = (studentId: string, criterionId: string) => {
+    const match = teamAssignments.find(
+      (a) => a.studentIds.includes(studentId) && a.criterionIds.includes(criterionId),
+    );
+    if (!match) return { label: 'Unassigned', tone: 'neutral' as const };
+    if (match.status === 'approved') return { label: `Approved (${match.committeeName})`, tone: 'success' as const };
+    if (match.status === 'ready_for_approval') return { label: 'Awaiting Approval', tone: 'warning' as const };
+    return { label: 'Pending Committee', tone: 'pending' as const };
   };
 
   const totalMaxPoints = criteria.reduce((sum, c) => sum + c.maxScore, 0);
@@ -167,7 +195,7 @@ export const DynamicEvaluationTable: React.FC<DynamicEvaluationTableProps> = ({
           <div className="eval-info-chip">
             <span className="eval-chip-title">{evaluationName}</span>
             <span className="eval-chip-period">
-              Total: <strong>{totalMaxPoints} pts</strong>
+              Total: <strong>{formatScoreDisplay(totalMaxPoints)} pts</strong>
             </span>
           </div>
 
@@ -200,16 +228,18 @@ export const DynamicEvaluationTable: React.FC<DynamicEvaluationTableProps> = ({
             </button>
           )}
 
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={handleSave}
-            disabled={isSaving}
-            id="save-changes-btn"
-          >
-            <Save size={16} />
-            <span>{isSaving ? 'Saving...' : 'Save Changes'}</span>
-          </button>
+          {doctorCriteria.length > 0 && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={handleSave}
+              disabled={isSaving}
+              id="save-changes-btn"
+            >
+              <Save size={16} />
+              <span>{isSaving ? 'Saving...' : 'Save Changes'}</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -217,6 +247,7 @@ export const DynamicEvaluationTable: React.FC<DynamicEvaluationTableProps> = ({
             onClick={handleDownloadExcel}
             disabled={isDownloading}
             id="download-excel-btn"
+            title={`Export ${teamName} scores`}
           >
             <Download size={16} />
             <span>{isDownloading ? 'Exporting...' : 'Download Excel'}</span>
@@ -238,18 +269,32 @@ export const DynamicEvaluationTable: React.FC<DynamicEvaluationTableProps> = ({
             <tr>
               <th className="th-student-name">Student Name</th>
               <th className="th-student-id">Student ID</th>
-              {criteria.map((crit) => (
-                <th key={crit.id} className="th-criterion">
-                  <div className="crit-header-cell">
-                    <span className="crit-title">{crit.name}</span>
-                    <span className="crit-max-tag">Max: {crit.maxScore}</span>
-                  </div>
-                </th>
-              ))}
+              {criteria.map((crit) => {
+                const isCommittee =
+                  resolveCriterionOwner(crit, state.criterionOwners) === 'external_committee';
+                return (
+                  <th key={crit.id} className="th-criterion">
+                    <div className="crit-header-cell">
+                      <span className="crit-title">{crit.name}</span>
+                      <div className="crit-header-meta">
+                        <span className="crit-max-tag">
+                          Max: {formatScoreDisplay(crit.maxScore)}
+                        </span>
+                        <span
+                          className={`crit-owner-tag ${isCommittee ? 'owner-committee' : 'owner-doctor'}`}
+                        >
+                          {isCommittee ? <Users size={10} /> : <UserCheck size={10} />}
+                          {isCommittee ? 'Committee' : 'Doctor'}
+                        </span>
+                      </div>
+                    </div>
+                  </th>
+                );
+              })}
               <th className="th-total">
                 <div className="crit-header-cell">
                   <span className="crit-title">Total</span>
-                  <span className="crit-max-tag">/{totalMaxPoints}</span>
+                  <span className="crit-max-tag">/{formatScoreDisplay(totalMaxPoints)}</span>
                 </div>
               </th>
             </tr>
@@ -280,8 +325,40 @@ export const DynamicEvaluationTable: React.FC<DynamicEvaluationTableProps> = ({
                       <span className="student-id-code">{student.studentId}</span>
                     </td>
 
-                    {/* Dynamic Criteria Input Cells */}
+                    {/* Dynamic Criteria Cells */}
                     {criteria.map((crit) => {
+                      const isCommittee =
+                        resolveCriterionOwner(crit, state.criterionOwners) ===
+                        'external_committee';
+
+                      if (isCommittee) {
+                        const officialVal = student.scores[crit.id];
+                        const statusInfo = getCommitteeCellStatus(student.id, crit.id);
+                        if (typeof officialVal === 'number' && !Number.isNaN(officialVal)) {
+                          rowTotal += officialVal;
+                          hasAnyEnteredScore = true;
+                        }
+
+                        return (
+                          <td key={crit.id} className="cell-criterion-input">
+                            <div
+                              className={`committee-official-cell tone-${statusInfo.tone}`}
+                              title="External Committee criterion — updated only when Doctor approves committee results"
+                            >
+                              <span className="committee-official-value">
+                                {typeof officialVal === 'number'
+                                  ? formatScoreDisplay(officialVal)
+                                  : '—'}
+                              </span>
+                              <span className="committee-official-status">
+                                <Lock size={10} />
+                                {statusInfo.label}
+                              </span>
+                            </div>
+                          </td>
+                        );
+                      }
+
                       const valStr = scoresMap[student.id]?.[crit.id] ?? '';
                       const numVal = parseFloat(valStr);
                       const isOverMax = !isNaN(numVal) && numVal > crit.maxScore;
@@ -311,7 +388,7 @@ export const DynamicEvaluationTable: React.FC<DynamicEvaluationTableProps> = ({
                                   e.target.value,
                                 )
                               }
-                              title={`Max: ${crit.maxScore} pts`}
+                              title={`Max: ${crit.maxScore} pts (Doctor-owned)`}
                             />
                           </div>
                         </td>
@@ -323,7 +400,7 @@ export const DynamicEvaluationTable: React.FC<DynamicEvaluationTableProps> = ({
                       <span
                         className={`total-score-badge ${hasAnyEnteredScore ? 'scored' : 'unscored'}`}
                       >
-                        {hasAnyEnteredScore ? `${rowTotal}` : '—'}
+                        {hasAnyEnteredScore ? formatScoreDisplay(rowTotal) : '—'}
                       </span>
                     </td>
                   </tr>

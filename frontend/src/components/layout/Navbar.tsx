@@ -1,38 +1,75 @@
 import React from 'react';
-import { Award, Bell, Search, UserCheck } from 'lucide-react';
+import { Mail, Menu } from 'lucide-react';
+import { DemoUserSwitcher } from './DemoUserSwitcher';
+import { DemoUser } from '../../types';
+import { useEvaluationStore } from '../../context/EvaluationContext';
 
-export const Navbar: React.FC = () => {
+interface NavbarProps {
+  pageTitle: string;
+  showMenuButton?: boolean;
+  onToggleMobileMenu?: () => void;
+  onSelectDemoUser: (user: DemoUser) => void;
+  isMailboxOpen: boolean;
+  onToggleMailbox: () => void;
+}
+
+export const Navbar: React.FC<NavbarProps> = ({
+  pageTitle,
+  showMenuButton = false,
+  onToggleMobileMenu,
+  onSelectDemoUser,
+  isMailboxOpen,
+  onToggleMailbox,
+}) => {
+  const { state, activeUser } = useEvaluationStore();
+
+  const unreadCount =
+    activeUser.role === 'committee_member'
+      ? state.emails.filter(
+          (e) =>
+            e.toEmail.toLowerCase() === activeUser.email.toLowerCase() &&
+            !e.readByRecipient,
+        ).length
+      : state.emails.filter((e) => !e.readByRecipient).length;
+
   return (
     <header className="app-navbar">
-      <div className="navbar-search">
-        <Search size={16} className="search-icon" />
-        <input
-          type="text"
-          placeholder="Search teams, students, or evaluations..."
-          className="search-input"
-          readOnly
-        />
+      <div className="navbar-left">
+        {showMenuButton && onToggleMobileMenu ? (
+          <button
+            type="button"
+            className="mobile-menu-btn"
+            onClick={onToggleMobileMenu}
+            aria-label="Open navigation menu"
+          >
+            <Menu size={20} />
+          </button>
+        ) : (
+          <span className="grouve-brand-mark">G</span>
+        )}
+
+        <div className="navbar-context">
+          <span className="navbar-context-label">Grouve</span>
+          <span className="navbar-context-sep">/</span>
+          <span className="navbar-context-title">{pageTitle}</span>
+        </div>
       </div>
 
       <div className="navbar-actions">
-        <div className="system-pill">
-          <Award size={14} />
-          <span>EduBridge Academic System</span>
-        </div>
-
-        <button className="icon-btn" title="Notifications">
-          <Bell size={18} />
+        <button
+          type="button"
+          className={`btn btn-sm ${isMailboxOpen ? 'btn-primary' : 'btn-secondary'}`}
+          onClick={onToggleMailbox}
+          title="Open Simulated Demo Mailbox"
+        >
+          <Mail size={14} />
+          <span className="hide-xs">Demo Mailbox</span>
+          {unreadCount > 0 && (
+            <span className="header-badge-count">{unreadCount}</span>
+          )}
         </button>
 
-        <div className="user-profile-badge">
-          <div className="user-avatar">
-            <UserCheck size={18} />
-          </div>
-          <div className="user-info">
-            <span className="user-name">Dr. Hazem El-Bakry</span>
-            <span className="user-role">Supervising Professor</span>
-          </div>
-        </div>
+        <DemoUserSwitcher onSelectUser={onSelectDemoUser} />
       </div>
     </header>
   );

@@ -2,7 +2,7 @@ import React from 'react';
 
 interface BadgeProps {
   children: React.ReactNode;
-  variant?: 'primary' | 'secondary' | 'success' | 'warning' | 'neutral';
+  variant?: 'primary' | 'secondary' | 'success' | 'warning' | 'danger' | 'neutral';
   className?: string;
 }
 

@@ -1,74 +1,162 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
-  Users,
   ClipboardList,
-  GraduationCap,
-  Sparkles,
-  PlusCircle,
+  UserCheck,
+  LayoutDashboard,
+  Send,
+  BarChart3,
+  RotateCcw,
+  X,
 } from 'lucide-react';
+import { useEvaluationStore } from '../../context/EvaluationContext';
+import { Modal } from '../common/Modal';
 
-export type NavTab = 'teams' | 'evaluations';
+export type NavTab =
+  | 'overview'
+  | 'evaluations'
+  | 'committees'
+  | 'assignments'
+  | 'results';
 
 interface SidebarProps {
   activeTab: NavTab;
   setActiveTab: (tab: NavTab) => void;
-  onOpenCreateEval: () => void;
+  isMobileOpen: boolean;
+  onCloseMobile: () => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
   activeTab,
   setActiveTab,
-  onOpenCreateEval,
+  isMobileOpen,
+  onCloseMobile,
 }) => {
+  const { state, resetDemoData } = useEvaluationStore();
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+
+  const readyToApproveCount = state.assignments.filter(
+    (a) => a.status === 'ready_for_approval',
+  ).length;
+
+  const handleSelectTab = (tab: NavTab) => {
+    setActiveTab(tab);
+    onCloseMobile();
+  };
+
   return (
-    <aside className="app-sidebar">
-      <div className="sidebar-header">
-        <div className="sidebar-logo-icon">
-          <GraduationCap size={22} />
-        </div>
-        <div className="sidebar-brand-text">
-          <span className="sidebar-title">EduBridge</span>
-          <span className="sidebar-subtitle">Evaluation & Grades</span>
-        </div>
-      </div>
+    <>
+      {isMobileOpen && (
+        <div className="sidebar-mobile-backdrop" onClick={onCloseMobile} />
+      )}
 
-      <nav className="sidebar-nav">
-        <div className="sidebar-section-title">Academic Management</div>
-
-        <button
-          className={`nav-link-btn ${activeTab === 'teams' ? 'active' : ''}`}
-          onClick={() => setActiveTab('teams')}
-        >
-          <Users size={18} />
-          <span>My Teams</span>
-        </button>
-
-        <button
-          className={`nav-link-btn ${activeTab === 'evaluations' ? 'active' : ''}`}
-          onClick={() => setActiveTab('evaluations')}
-        >
-          <ClipboardList size={18} />
-          <span>Evaluation Criteria</span>
-        </button>
-
-        <div className="sidebar-divider" />
-
-        <div className="sidebar-section-title">Quick Actions</div>
-        <button className="quick-action-btn" onClick={onOpenCreateEval}>
-          <PlusCircle size={16} />
-          <span>New Evaluation</span>
-        </button>
-      </nav>
-
-      <div className="sidebar-footer">
-        <div className="doctor-badge-footer">
-          <Sparkles size={15} />
-          <div>
-            <div className="doctor-title">Doctor Portal</div>
-            <div className="doctor-sub">Graduation Projects 2026</div>
+      <aside className={`app-sidebar ${isMobileOpen ? 'mobile-open' : ''}`}>
+        <div className="sidebar-header">
+          <div className="sidebar-logo-icon">G</div>
+          <div className="sidebar-brand-text">
+            <span className="sidebar-title">Grouve</span>
+            <span className="sidebar-subtitle">Academic Evaluations</span>
           </div>
+          <button
+            type="button"
+            className="sidebar-mobile-close"
+            onClick={onCloseMobile}
+            aria-label="Close navigation menu"
+          >
+            <X size={18} />
+          </button>
         </div>
-      </div>
-    </aside>
+
+        <nav className="sidebar-nav" aria-label="Main navigation">
+          <button
+            type="button"
+            className={`nav-link-btn ${activeTab === 'overview' ? 'active' : ''}`}
+            onClick={() => handleSelectTab('overview')}
+          >
+            <LayoutDashboard size={17} />
+            <span>Overview</span>
+          </button>
+
+          <button
+            type="button"
+            className={`nav-link-btn ${activeTab === 'evaluations' ? 'active' : ''}`}
+            onClick={() => handleSelectTab('evaluations')}
+          >
+            <ClipboardList size={17} />
+            <span>Evaluations</span>
+          </button>
+
+          <button
+            type="button"
+            className={`nav-link-btn ${activeTab === 'committees' ? 'active' : ''}`}
+            onClick={() => handleSelectTab('committees')}
+          >
+            <UserCheck size={17} />
+            <span>Committees</span>
+          </button>
+
+          <button
+            type="button"
+            className={`nav-link-btn ${activeTab === 'assignments' ? 'active' : ''}`}
+            onClick={() => handleSelectTab('assignments')}
+          >
+            <Send size={17} />
+            <span>Committee Assignments</span>
+          </button>
+
+          <button
+            type="button"
+            className={`nav-link-btn ${activeTab === 'results' ? 'active' : ''}`}
+            onClick={() => handleSelectTab('results')}
+          >
+            <BarChart3 size={17} />
+            <span>Results</span>
+            {readyToApproveCount > 0 && (
+              <span className="nav-count-pill">{readyToApproveCount}</span>
+            )}
+          </button>
+        </nav>
+
+        <div className="sidebar-footer">
+          <button
+            type="button"
+            className="reset-demo-btn"
+            onClick={() => setConfirmResetOpen(true)}
+            title="Restore initial sample evaluations, committees, emails, and scores"
+          >
+            <RotateCcw size={14} />
+            <span>Reset Demo Data</span>
+          </button>
+        </div>
+      </aside>
+
+      <Modal
+        isOpen={confirmResetOpen}
+        onClose={() => setConfirmResetOpen(false)}
+        title="Reset Demo Data?"
+        subtitle="Restores all sample teams, evaluations, committees, simulated emails, and scores to their initial state."
+        maxWidth="420px"
+      >
+        <div className="modal-actions">
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => setConfirmResetOpen(false)}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => {
+              resetDemoData();
+              setConfirmResetOpen(false);
+              onCloseMobile();
+            }}
+          >
+            Confirm Reset
+          </button>
+        </div>
+      </Modal>
+    </>
   );
 };
