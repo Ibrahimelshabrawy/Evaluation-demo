@@ -1,5 +1,6 @@
 import type {
   CommitteeAssignment,
+  DemoStoreState,
   CriterionOwner,
   EvaluationCriterion,
   MemberSubmission,
@@ -162,6 +163,23 @@ export function findAssignmentOverlap(
   }
 
   return null;
+}
+
+export function hasCommitteeAssignmentWork(
+  assignment: CommitteeAssignment,
+  state: Pick<DemoStoreState, 'memberDrafts' | 'memberDraftFeedback' | 'submissions'>,
+): boolean {
+  return (
+    assignment.status !== 'pending_submissions' ||
+    assignment.approvalHistory.length > 0 ||
+    state.submissions.some((submission) => submission.assignmentId === assignment.id) ||
+    Object.values(state.memberDrafts[assignment.id] || {}).some((draft) =>
+      Object.values(draft).some((scores) => Object.values(scores).some((score) => score.trim())),
+    ) ||
+    Object.values(state.memberDraftFeedback?.[assignment.id] || {}).some((draft) =>
+      Object.values(draft).some((feedback) => feedback.trim()),
+    )
+  );
 }
 
 export interface AssignmentProgress {

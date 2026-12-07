@@ -17,7 +17,6 @@ import { SimulatedEmail } from '../types';
 
 interface DemoMailboxPageProps {
   initialRecipientEmail?: string;
-  initialFolder?: 'inbox' | 'sent';
   initialEmailId?: string;
   onCloseMailbox: () => void;
   onOpenPortalFromEmail: (memberEmail: string, token: string) => void;
@@ -25,7 +24,6 @@ interface DemoMailboxPageProps {
 
 export const DemoMailboxPage: React.FC<DemoMailboxPageProps> = ({
   initialRecipientEmail,
-  initialFolder = 'inbox',
   initialEmailId,
   onCloseMailbox,
   onOpenPortalFromEmail,
@@ -57,36 +55,15 @@ export const DemoMailboxPage: React.FC<DemoMailboxPageProps> = ({
     return Array.from(map.values());
   }, [state.committees, state.emails]);
 
-  const [folder, setFolder] = useState<'inbox' | 'sent'>(initialFolder);
-  const [selectedRecipient, setSelectedRecipient] = useState<string>('');
-  const [selectedEmailId, setSelectedEmailId] = useState<string | null>(
-    initialEmailId || null,
-  );
+  const [folder, setFolder] = useState<'inbox' | 'sent'>('inbox');
+  const [selectedRecipient, setSelectedRecipient] = useState(() => {
+    if (initialRecipientEmail) return initialRecipientEmail;
+    if (activeUser.role === 'committee_member') return activeUser.email;
+    const unreadEmail = state.emails.find((email) => !email.readByRecipient);
+    return unreadEmail?.toEmail ?? recipientOptions[0]?.email ?? '';
+  });
+  const [selectedEmailId, setSelectedEmailId] = useState<string | null>(initialEmailId ?? null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-
-  useEffect(() => {
-    setFolder(initialFolder);
-    if (initialRecipientEmail) {
-      setSelectedRecipient(initialRecipientEmail);
-    } else if (activeUser.role === 'committee_member') {
-      setSelectedRecipient(activeUser.email);
-    } else if (recipientOptions.length > 0) {
-      const withUnread = recipientOptions.find((r) =>
-        state.emails.some(
-          (em) => em.toEmail.toLowerCase() === r.email.toLowerCase() && !em.readByRecipient,
-        ),
-      );
-      setSelectedRecipient((withUnread || recipientOptions[0]).email);
-    }
-    setSelectedEmailId(initialEmailId || null);
-  }, [
-    initialRecipientEmail,
-    initialFolder,
-    initialEmailId,
-    activeUser,
-    recipientOptions,
-    state.emails,
-  ]);
 
   const visibleEmails = useMemo(() => {
     const sorted = [...state.emails].sort(
@@ -142,7 +119,7 @@ export const DemoMailboxPage: React.FC<DemoMailboxPageProps> = ({
           </button>
           <h1 className="page-title">Demo Mailbox</h1>
           <p className="page-description">
-            Simulated email client for committee invitations, sent messages, and Magic Link access.
+            Find committee invitations and open their access links.
           </p>
         </div>
 
@@ -151,6 +128,7 @@ export const DemoMailboxPage: React.FC<DemoMailboxPageProps> = ({
             <button
               type="button"
               className={`mailbox-tab ${folder === 'inbox' ? 'active' : ''}`}
+              aria-pressed={folder === 'inbox'}
               onClick={() => {
                 setFolder('inbox');
                 setSelectedEmailId(null);
@@ -165,6 +143,7 @@ export const DemoMailboxPage: React.FC<DemoMailboxPageProps> = ({
             <button
               type="button"
               className={`mailbox-tab ${folder === 'sent' ? 'active' : ''}`}
+              aria-pressed={folder === 'sent'}
               onClick={() => {
                 setFolder('sent');
                 setSelectedEmailId(null);
@@ -219,12 +198,8 @@ export const DemoMailboxPage: React.FC<DemoMailboxPageProps> = ({
                     key={em.id}
                     type="button"
                     className={`mailbox-list-item ${isSelected ? 'selected' : ''} ${isUnread ? 'unread' : ''}`}
-                    onClick={() => {
-                      setSelectedEmailId(em.id);
-                      if (folder === 'inbox' && !em.readByRecipient) {
-                        markEmailRead(em.id);
-                      }
-                    }}
+                    aria-current={isSelected ? true : undefined}
+                    onClick={() => setSelectedEmailId(em.id)}
                   >
                     <div className="mail-item-top">
                       <span className="mail-item-sender">

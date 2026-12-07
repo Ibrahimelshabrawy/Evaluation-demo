@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useEvaluationStore } from '../../context/EvaluationContext';
 import {
+  calculateAssignmentAverages,
   formatScoreDisplay,
   resolveCriterionOwner,
 } from '../../utils/committeeCalculations';
@@ -175,13 +176,29 @@ export const DynamicEvaluationTable: React.FC<DynamicEvaluationTableProps> = ({
     }
   };
 
+  const revisedAverages = new Map<string, ReturnType<typeof calculateAssignmentAverages>>();
+  for (const assignment of teamAssignments) {
+    if (assignment.status === 'ready_for_approval' && state.submissions.some(
+      (submission) => submission.assignmentId === assignment.id && submission.updatedAt,
+    )) {
+      revisedAverages.set(assignment.id, calculateAssignmentAverages(assignment, state.submissions));
+    }
+  }
+
   const getCommitteeCellStatus = (studentId: string, criterionId: string) => {
     const match = teamAssignments.find(
       (a) => a.studentIds.includes(studentId) && a.criterionIds.includes(criterionId),
     );
     if (!match) return { label: 'Unassigned', tone: 'neutral' as const };
     if (match.status === 'approved') return { label: `Approved (${match.committeeName})`, tone: 'success' as const };
-    if (match.status === 'ready_for_approval') return { label: 'Awaiting Approval', tone: 'warning' as const };
+    if (match.status === 'ready_for_approval') {
+      const pendingScore = revisedAverages.get(match.id)?.[studentId]?.[criterionId];
+      return {
+        pendingScore,
+        label: match.approvalHistory.length > 0 ? 'Awaiting Review' : 'Awaiting Approval',
+        tone: 'warning' as const,
+      };
+    }
     return { label: 'Pending Committee', tone: 'pending' as const };
   };
 
@@ -263,7 +280,7 @@ export const DynamicEvaluationTable: React.FC<DynamicEvaluationTableProps> = ({
       )}
 
       {/* Responsive Table */}
-      <div className="table-responsive">
+      <div className="table-responsive" role="region" aria-label="Team grading table" tabIndex={0}>
         <table className="evaluation-table" id="team-evaluation-table">
           <thead>
             <tr>
@@ -310,6 +327,7 @@ export const DynamicEvaluationTable: React.FC<DynamicEvaluationTableProps> = ({
               initialStudents.map((student) => {
                 let rowTotal = 0;
                 let hasAnyEnteredScore = false;
+                let hasRevisedScore = false;
 
                 return (
                   <tr key={student.id} className="table-row">
@@ -332,23 +350,25 @@ export const DynamicEvaluationTable: React.FC<DynamicEvaluationTableProps> = ({
                         'external_committee';
 
                       if (isCommittee) {
-                        const officialVal = student.scores[crit.id];
                         const statusInfo = getCommitteeCellStatus(student.id, crit.id);
-                        if (typeof officialVal === 'number' && !Number.isNaN(officialVal)) {
-                          rowTotal += officialVal;
+                        const pendingScore = statusInfo.pendingScore;
+                        const displayedScore = pendingScore ?? student.scores[crit.id];
+                        if (typeof displayedScore === 'number' && !Number.isNaN(displayedScore)) {
+                          rowTotal += displayedScore;
                           hasAnyEnteredScore = true;
                         }
+                        hasRevisedScore ||= pendingScore !== undefined;
 
                         return (
                           <td key={crit.id} className="cell-criterion-input">
                             <div
                               className={`committee-official-cell tone-${statusInfo.tone}`}
-                              title="External Committee criterion — updated only when Doctor approves committee results"
+                              title={pendingScore === undefined
+                                ? 'Official committee scores update upon approval'
+                                : 'Revised committee average pending approval'}
                             >
                               <span className="committee-official-value">
-                                {typeof officialVal === 'number'
-                                  ? formatScoreDisplay(officialVal)
-                                  : '—'}
+                                {formatScoreDisplay(displayedScore)}
                               </span>
                               <span className="committee-official-status">
                                 <Lock size={10} />
@@ -388,7 +408,8 @@ export const DynamicEvaluationTable: React.FC<DynamicEvaluationTableProps> = ({
                                   e.target.value,
                                 )
                               }
-                              title={`Max: ${crit.maxScore} pts (Doctor-owned)`}
+                              aria-label={`${crit.name} score for ${student.name}, maximum ${crit.maxScore}`}
+                              aria-invalid={hasError || undefined}
                             />
                           </div>
                         </td>
@@ -402,6 +423,7 @@ export const DynamicEvaluationTable: React.FC<DynamicEvaluationTableProps> = ({
                       >
                         {hasAnyEnteredScore ? formatScoreDisplay(rowTotal) : '—'}
                       </span>
+                      {hasRevisedScore && <div className="tiny-hint">Provisional total</div>}
                     </td>
                   </tr>
                 );

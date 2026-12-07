@@ -1,6 +1,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
   ApprovalHistoryEntry,
+  CombinedEvaluation,
+  CombinedEvaluationInput,
   Committee,
   CommitteeAssignment,
   CommitteeMember,
@@ -9,7 +11,9 @@ import {
   DemoStoreState,
   DemoUser,
   Evaluation,
-  MaterialReadiness,
+  MaterialSubmission,
+  MaterialRequest,
+  MaterialRequestInput,
   MemberAccessLink,
   MemberSubmission,
   ScoreEntry,
@@ -18,10 +22,20 @@ import {
   TeamEvaluationResponse,
 } from '../types';
 import { createInitialDemoState } from '../data/demoSeed';
+import { clearMaterialFiles, saveMaterialFiles } from '../utils/materialFiles';
+import { materialToday, restoreMaterials } from '../utils/materialRequests';
+import {
+  calculateCombinedResults,
+  flagChangedCombinedResults,
+  getEvaluationCompletionError,
+  restoreCombinedEvaluations,
+  validateCombinedEvaluation,
+} from '../utils/combinedEvaluations';
 import {
   calculateAssignmentAverages,
   findAssignmentOverlap,
   getAssignmentProgress,
+  hasCommitteeAssignmentWork,
   isValidEmail,
   resolveCriterionOwner,
   validateEvaluationCriteriaSum,
@@ -71,14 +85,34 @@ function loadInitialState(): DemoStoreState {
       const parsed = JSON.parse(raw) as DemoStoreState;
       if (parsed && Array.isArray(parsed.teams) && Array.isArray(parsed.evaluations)) {
         const owners = parsed.criterionOwners || {};
-        return {
-          ...createInitialDemoState(),
+        const seed = createInitialDemoState();
+        const restored: DemoStoreState = {
+          ...seed,
           ...parsed,
           criterionOwners: owners,
           memberDrafts: parsed.memberDrafts || {},
           emails: parsed.emails || [],
+          combinedEvaluations: restoreCombinedEvaluations(parsed.combinedEvaluations),
+          ...restoreMaterials(parsed.materialRequests, parsed.materials),
           evaluations: normalizeEvaluationsWithOwners(parsed.evaluations, owners),
         };
+        if (!parsed.combinedEvaluations) {
+          restored.evaluations = restored.evaluations.map((evaluation) => {
+            const example = seed.evaluations.find((item) => item.id === evaluation.id);
+            const matchesExample = example?.completedAt &&
+              evaluation.maxTotalScore === example.maxTotalScore &&
+              evaluation.criteria.length === example.criteria.length &&
+              evaluation.criteria.every((criterion) => example.criteria.some((original) =>
+                criterion.id === original.id &&
+                criterion.maxScore === original.maxScore &&
+                criterion.owner === original.owner,
+              ));
+            if (!matchesExample || evaluation.completedAt ||
+              getEvaluationCompletionError(restored, evaluation)) return evaluation;
+            return { ...evaluation, completedAt: example.completedAt };
+          });
+        }
+        return restored;
       }
     }
   } catch {
@@ -87,14 +121,19 @@ function loadInitialState(): DemoStoreState {
   return createInitialDemoState();
 }
 
-export interface CreateAssignmentInput {
+export interface CommitteeTeamSelection {
   evaluationId: string;
-  teamId: string;
-  studentIds: string[];
   criterionIds: string[];
-  committeeId: string;
+  teams: Array<{ teamId: string; studentIds: string[] }>;
+  removedTeamIds: string[];
   deadline?: string;
-  createdBy?: string;
+}
+
+type CommitteeMemberInput = Pick<CommitteeMember, 'name' | 'email'> & { id?: string };
+
+interface MemberEvaluationForm {
+  scores: Record<string, Record<string, string>>;
+  feedback: Record<string, string>;
 }
 
 export interface RequestLinkResult {
@@ -108,29 +147,28 @@ interface EvaluationContextValue {
   state: DemoStoreState;
   backendConnected: boolean;
   activeUser: DemoUser;
+  canManageCombinedEvaluations: boolean;
   allDemoUsers: DemoUser[];
   setActiveUser: (user: DemoUser) => void;
   getTeamEvaluation: (teamId: string, evaluationId: string) => TeamEvaluationResponse | null;
   saveDoctorScores: (teamId: string, evaluationId: string, entries: ScoreEntry[]) => Promise<void>;
   createEvaluation: (payload: CreateEvaluationPayload) => Promise<Evaluation>;
   updateEvaluation: (evaluationId: string, payload: CreateEvaluationPayload) => Promise<Evaluation>;
+  completeEvaluation: (evaluationId: string) => void;
+  createCombinedEvaluation: (input: CombinedEvaluationInput) => CombinedEvaluation;
+  approveCombinedEvaluation: (combinedId: string) => void;
   downloadEvaluationExport: (teamId: string, evaluationId: string) => Promise<void>;
-  createCommittee: (name: string, members: Array<{ name: string; email: string }>) => Committee;
-  updateCommittee: (
-    committeeId: string,
+  saveCommittee: (
     name: string,
-    members: Array<{ id?: string; name: string; email: string }>,
+    members: CommitteeMemberInput[],
+    selection?: CommitteeTeamSelection,
+    committeeId?: string,
   ) => Committee;
-  getTeamMaterials: (teamId: string, evaluationId: string) => MaterialReadiness;
-  submitTeamMaterials: (teamId: string, evaluationId: string, submittedBy?: string) => void;
-  approveTeamMaterials: (teamId: string, evaluationId: string) => void;
-  revokeTeamMaterialsApproval: (teamId: string, evaluationId: string) => void;
-  createCommitteeAssignment: (input: CreateAssignmentInput) => {
-    assignment: CommitteeAssignment;
-    links: MemberAccessLink[];
-    emails: SimulatedEmail[];
-    reusedExisting: boolean;
-  };
+  createMaterialRequest: (input: MaterialRequestInput) => MaterialRequest;
+  getMaterialSubmission: (teamId: string, requestId: string) => MaterialSubmission | undefined;
+  getCommitteeMaterials: (teamId: string, evaluationId: string) => MaterialSubmission[];
+  submitTeamMaterials: (teamId: string, requestId: string, files: Record<string, File>) => Promise<void>;
+  reviewTeamMaterials: (materialId: string, decision: 'approve' | 'request_changes', feedback?: string) => void;
   resendInvitationEmail: (assignmentId: string, memberEmail: string) => SimulatedEmail;
   markEmailRead: (emailId: string) => void;
   expireAccessLink: (linkId: string) => void;
@@ -140,12 +178,13 @@ interface EvaluationContextValue {
   saveMemberDraftScores: (
     assignmentId: string,
     memberEmail: string,
-    draftMap: Record<string, Record<string, string>>,
+    form: MemberEvaluationForm,
   ) => void;
   submitMemberEvaluation: (
-    actor: { token?: string; memberEmail?: string },
+    token: string | null,
     assignmentId: string,
-    rawScores: Record<string, Record<string, string>>,
+    form: MemberEvaluationForm,
+    expectedRevision?: number,
   ) => MemberSubmission;
   approveCommitteeAssignment: (assignmentId: string) => void;
   resetDemoData: () => void;
@@ -168,7 +207,10 @@ export const EvaluationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   const persistState = useCallback((updater: (prev: DemoStoreState) => DemoStoreState) => {
     setState((prev) => {
-      const next = updater(prev);
+      const updated = updater(prev);
+      const sourceGradesChanged = updated.officialScores !== prev.officialScores ||
+        updated.evaluations !== prev.evaluations || updated.teams !== prev.teams;
+      const next = sourceGradesChanged ? flagChangedCombinedResults(updated) : updated;
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
       } catch (err) {
@@ -252,6 +294,8 @@ export const EvaluationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           setState({
             ...parsed,
             memberDrafts: parsed.memberDrafts || {},
+            combinedEvaluations: restoreCombinedEvaluations(parsed.combinedEvaluations),
+            ...restoreMaterials(parsed.materialRequests, parsed.materials),
             emails: parsed.emails || [],
             evaluations: normalizeEvaluationsWithOwners(parsed.evaluations, owners),
           });
@@ -297,6 +341,65 @@ export const EvaluationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     activeUser.role === 'doctor' || activeUser.role === 'ta'
       ? activeUser.name
       : DEFAULT_DOCTOR_USER.name;
+
+  const canManageCombinedEvaluations = activeUser.role === 'doctor';
+
+  const completeEvaluation = (evaluationId: string) => {
+    if (!canManageCombinedEvaluations) throw new Error('Only a department administrator can complete evaluations.');
+    const evaluation = state.evaluations.find((item) => item.id === evaluationId);
+    if (!evaluation) throw new Error('Evaluation not found.');
+    if (evaluation.completedAt) return;
+    const error = getEvaluationCompletionError(state, evaluation);
+    if (error) throw new Error(error);
+
+    const completedAt = new Date().toISOString();
+    persistState((prev) => ({
+      ...prev,
+      evaluations: prev.evaluations.map((item) => item.id === evaluationId && !item.completedAt
+        ? { ...item, completedAt }
+        : item),
+    }));
+  };
+
+  const createCombinedEvaluation = (input: CombinedEvaluationInput): CombinedEvaluation => {
+    if (!canManageCombinedEvaluations) throw new Error('Only a department administrator can combine evaluations.');
+    const validation = validateCombinedEvaluation(state, input);
+    if ('error' in validation) throw new Error(validation.error);
+
+    const combined: CombinedEvaluation = {
+      id: generateId('combined'),
+      name: input.name.trim(),
+      cohortId: validation.cohortId,
+      sourceEvaluationIds: [...input.sourceEvaluationIds],
+      approvals: {},
+    };
+    persistState((prev) => ({
+      ...prev,
+      combinedEvaluations: [combined, ...prev.combinedEvaluations],
+    }));
+    return combined;
+  };
+
+  const approveCombinedEvaluation = (combinedId: string) => {
+    if (!canManageCombinedEvaluations) throw new Error('Only a department administrator can approve combined results.');
+    const approvedAt = new Date().toISOString();
+    persistState((prev) => ({
+      ...prev,
+      combinedEvaluations: prev.combinedEvaluations.map((combined) => {
+        if (combined.id !== combinedId) return combined;
+
+        const approvals = { ...combined.approvals };
+        for (const row of calculateCombinedResults(prev, combined)) {
+          if (row.score === null || (row.approval && !row.needsReview)) continue;
+          approvals[row.student.id] = {
+            approvedAt,
+            sourceGrades: row.completeGrades,
+          };
+        }
+        return { ...combined, approvals };
+      }),
+    }));
+  };
 
   const getTeamEvaluation = useCallback(
     (teamId: string, evaluationId: string): TeamEvaluationResponse | null => {
@@ -578,7 +681,7 @@ export const EvaluationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   const validateCommitteeMembers = (
     name: string,
-    members: Array<{ id?: string; name: string; email: string }>,
+    members: CommitteeMemberInput[],
     excludeCommitteeId?: string,
   ): CommitteeMember[] => {
     const trimmedName = name.trim();
@@ -618,321 +721,319 @@ export const EvaluationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     });
   };
 
-  const createCommittee = useCallback(
-    (name: string, members: Array<{ name: string; email: string }>): Committee => {
-      const validatedMembers = validateCommitteeMembers(name, members);
-      const committee: Committee = {
-        id: generateId('comm'),
-        name: name.trim(),
-        members: validatedMembers,
-        createdAt: new Date().toISOString(),
-        createdBy: currentDoctorName,
-      };
-      persistState((prev) => ({
-        ...prev,
-        committees: [...prev.committees, committee],
-      }));
-      return committee;
-    },
-    [state.committees, currentDoctorName, persistState],
-  );
+  const createMaterialRequest = (input: MaterialRequestInput): MaterialRequest => {
+    if (activeUser.role !== 'doctor') throw new Error('Only doctors can send material requests.');
+    const title = input.title.trim();
+    const instructions = input.instructions.trim();
+    if (!title || !instructions) throw new Error('Enter a material name and instructions.');
 
-  const updateCommittee = useCallback(
-    (
-      committeeId: string,
-      name: string,
-      members: Array<{ id?: string; name: string; email: string }>,
-    ): Committee => {
-      const existing = state.committees.find((c) => c.id === committeeId);
-      if (!existing) throw new Error('Committee not found.');
+    const teamIds = [...new Set(input.teamIds)];
+    if (!teamIds.length || teamIds.some((id) => !state.teams.some((team) => team.id === id))) {
+      throw new Error('Select at least one team.');
+    }
+    const deadline = Date.parse(input.deadline + 'T00:00:00Z');
+    if (!Number.isFinite(deadline) || new Date(deadline).toISOString().slice(0, 10) !== input.deadline ||
+      input.deadline < materialToday()) {
+      throw new Error('Choose a submission deadline of today or later.');
+    }
 
-      const validatedMembers = validateCommitteeMembers(name, members, committeeId);
-      const updated: Committee = {
-        ...existing,
-        name: name.trim(),
-        members: validatedMembers,
-      };
+    const extensions = [...new Set(input.extensions.map((extension) => {
+      const value = extension.trim().toLowerCase();
+      return value.startsWith('.') ? value : '.' + value;
+    }))];
+    if (!extensions.length || extensions.some((extension) => !/^(?:\.[a-z0-9]+)+$/.test(extension))) {
+      throw new Error('Enter at least one valid file extension, such as .pdf.');
+    }
 
-      persistState((prev) => ({
-        ...prev,
-        committees: prev.committees.map((c) => (c.id === committeeId ? updated : c)),
-      }));
-      return updated;
-    },
-    [state.committees, persistState],
-  );
+    const request: MaterialRequest = {
+      id: generateId('request'),
+      title,
+      instructions,
+      deadline: input.deadline,
+      teamIds,
+      items: [{ id: 'file-1', label: title, extensions }],
+    };
+    persistState((prev) => ({ ...prev, materialRequests: [request, ...prev.materialRequests] }));
+    return request;
+  };
 
-  const getTeamMaterials = useCallback(
-    (teamId: string, evaluationId: string): MaterialReadiness => {
-      const exact = state.materials.find(
-        (m) => m.teamId === teamId && m.evaluationId === evaluationId,
-      );
-      if (exact) return exact;
-      const wildcard = state.materials.find(
-        (m) => m.teamId === teamId && m.evaluationId === '*',
-      );
-      if (wildcard) return wildcard;
-
-      return {
-        id: `mat-${teamId}`,
-        teamId,
-        evaluationId: '*',
-        status: 'not_submitted',
-        items: [
-          {
-            id: `item-${teamId}-1`,
-            label: 'Final Project Report & Presentation',
-            type: 'report',
-            summary: 'Required submission before external committee invitations can be sent.',
-          },
-        ],
-      };
-    },
+  const getMaterialSubmission = useCallback(
+    (teamId: string, requestId: string) => state.materials.find((submission) =>
+      submission.teamId === teamId && submission.requestId === requestId),
     [state.materials],
   );
 
-  const upsertTeamMaterials = useCallback(
-    (teamId: string, updater: (current: MaterialReadiness) => MaterialReadiness) => {
-      persistState((prev) => {
-        const idx = prev.materials.findIndex(
-          (m) => m.teamId === teamId && m.evaluationId === '*',
-        );
-        if (idx >= 0) {
-          const updated = updater(prev.materials[idx]);
-          return {
-            ...prev,
-            materials: prev.materials.map((m, i) => (i === idx ? updated : m)),
-          };
-        }
-        const base: MaterialReadiness = {
-          id: `mat-${teamId}`,
-          teamId,
-          evaluationId: '*',
-          status: 'not_submitted',
-          items: [
-            {
-              id: `item-${teamId}-1`,
-              label: 'Final Project Report & Presentation',
-              type: 'report',
-              summary: 'Required project package submitted by Team Leader.',
-            },
-          ],
-        };
-        return {
-          ...prev,
-          materials: [...prev.materials, updater(base)],
-        };
-      });
-    },
-    [persistState],
-  );
+  const getCommitteeMaterials = (teamId: string, evaluationId: string) => {
+    const visibleRequests = new Set(state.materialRequests.filter((request) =>
+      request.teamIds.includes(teamId) &&
+      (!request.evaluationId || request.evaluationId === '*' || request.evaluationId === evaluationId),
+    ).map(({ id }) => id));
+    return state.materials.filter((submission) =>
+      submission.teamId === teamId && submission.status === 'approved' && visibleRequests.has(submission.requestId),
+    );
+  };
 
-  const submitTeamMaterials = useCallback(
-    (teamId: string, _evaluationId: string, submittedBy?: string) => {
-      const team = state.teams.find((t) => t.id === teamId);
-      const leader = submittedBy || `${team?.students[0]?.name || 'Team Leader'} (Team Leader)`;
-      upsertTeamMaterials(teamId, (cur) => ({
-        ...cur,
-        status: 'pending_approval',
-        submittedBy: leader,
-        submittedAt: new Date().toISOString(),
-        approvedBy: undefined,
-        approvedAt: undefined,
-      }));
-    },
-    [state.teams, upsertTeamMaterials],
-  );
+  const submitTeamMaterials = async (teamId: string, requestId: string, files: Record<string, File>) => {
+    const team = state.teams.find(({ id }) => id === teamId);
+    const student = team?.students.find(({ id }) => id === activeUser.id);
+    if (activeUser.role !== 'student' || !student) throw new Error('Only team members can submit materials.');
 
-  const approveTeamMaterials = useCallback(
-    (teamId: string, _evaluationId: string) => {
-      const now = new Date().toISOString();
-      upsertTeamMaterials(teamId, (cur) => ({
-        ...cur,
-        status: 'approved',
-        submittedBy: cur.submittedBy || 'Team Leader',
-        submittedAt: cur.submittedAt || now,
-        approvedBy: currentDoctorName,
-        approvedAt: now,
-      }));
-    },
-    [currentDoctorName, upsertTeamMaterials],
-  );
+    const request = state.materialRequests.find(({ id }) => id === requestId);
+    if (!request?.teamIds.includes(teamId)) throw new Error('This material was not requested from your team.');
+    const current = getMaterialSubmission(teamId, requestId);
+    if (current?.status === 'approved' || current?.status === 'pending_approval') {
+      throw new Error('This submission is already awaiting review or approved.');
+    }
 
-  const revokeTeamMaterialsApproval = useCallback(
-    (teamId: string, _evaluationId: string) => {
-      upsertTeamMaterials(teamId, (cur) => ({
-        ...cur,
-        status: 'pending_approval',
-        approvedBy: undefined,
-        approvedAt: undefined,
-      }));
-    },
-    [upsertTeamMaterials],
-  );
-
-  const createCommitteeAssignment = useCallback(
-    (input: CreateAssignmentInput) => {
-      const { evaluationId, teamId, studentIds, criterionIds, committeeId, deadline } = input;
-      const evaluation = state.evaluations.find((e) => e.id === evaluationId);
-      const team = state.teams.find((t) => t.id === teamId);
-      const committee = state.committees.find((c) => c.id === committeeId);
-
-      if (!evaluation) throw new Error('Selected evaluation not found.');
-      if (!team) throw new Error('Selected team not found.');
-      if (!committee) throw new Error('Selected committee not found.');
-      if (committee.members.length === 0) {
-        throw new Error('Selected committee has no members.');
+    for (const item of request.items) {
+      const file = files[item.id];
+      if (!(file instanceof File) || file.size === 0) throw new Error('Upload a non-empty file for every required item.');
+      if (item.extensions?.length && !item.extensions.some((extension) => file.name.toLowerCase().endsWith(extension))) {
+        throw new Error(item.label + ' must use one of these extensions: ' + item.extensions.join(', ') + '.');
       }
-      if (studentIds.length === 0) {
-        throw new Error('Select at least one student to evaluate.');
-      }
-      if (criterionIds.length === 0) {
-        throw new Error('Select at least one External Committee criterion.');
-      }
+    }
 
-      const materials = getTeamMaterials(teamId, evaluationId);
-      if (materials.status !== 'approved') {
-        throw new Error(
-          'Required project materials must be approved by the supervising doctor before sending committee invitations.',
-        );
-      }
+    const id = generateId('mat');
+    await saveMaterialFiles(id, Object.fromEntries(request.items.map(({ id: itemId }) => [itemId, files[itemId]])));
+    const submission: MaterialSubmission = {
+      id,
+      requestId,
+      teamId,
+      status: 'pending_approval',
+      submittedBy: student.name,
+      submittedById: student.id,
+      submittedAt: new Date().toISOString(),
+      feedback: current?.feedback,
+      items: request.items.map((item) => {
+        const { name, size, type } = files[item.id];
+        return { ...item, file: { name, size, type } };
+      }),
+    };
 
-      const selectedCriteriaNames: string[] = [];
-      for (const cId of criterionIds) {
-        const crit = evaluation.criteria.find((c) => c.id === cId);
-        if (!crit) throw new Error('Invalid criterion selected.');
-        if (resolveCriterionOwner(crit, state.criterionOwners) !== 'external_committee') {
-          throw new Error(
-            `Criterion "${crit.name}" is owned by Doctor and cannot be included in a committee form.`,
-          );
-        }
-        selectedCriteriaNames.push(crit.name);
-      }
-
-      const sortedStudents = [...studentIds].sort();
-      const sortedCriteria = [...criterionIds].sort();
-
-      // Idempotency check
-      const duplicate = state.assignments.find(
-        (a) =>
-          a.evaluationId === evaluationId &&
-          a.teamId === teamId &&
-          a.committeeId === committeeId &&
-          JSON.stringify([...a.studentIds].sort()) === JSON.stringify(sortedStudents) &&
-          JSON.stringify([...a.criterionIds].sort()) === JSON.stringify(sortedCriteria),
-      );
-      if (duplicate) {
-        const existingLinks = state.accessLinks.filter(
-          (l) => l.assignmentId === duplicate.id,
-        );
-        const existingEmails = state.emails.filter(
-          (em) => em.assignmentId === duplicate.id,
-        );
-        return {
-          assignment: duplicate,
-          links: existingLinks,
-          emails: existingEmails,
-          reusedExisting: true,
-        };
-      }
-
-      const overlap = findAssignmentOverlap(
-        state.assignments,
-        evaluationId,
-        studentIds,
-        criterionIds,
-      );
-      if (overlap) {
-        const stuName =
-          team.students.find((s) => s.id === overlap.studentId)?.name ||
-          state.teams.flatMap((t) => t.students).find((s) => s.id === overlap.studentId)?.name ||
-          overlap.studentId;
-        const critName =
-          evaluation.criteria.find((c) => c.id === overlap.criterionId)?.name ||
-          overlap.criterionId;
-        throw new Error(
-          `${stuName} already has an active committee assignment for "${critName}" (${overlap.committeeName}). Overlapping assignments for the same student and criterion are prevented.`,
-        );
-      }
-
-      const now = new Date().toISOString();
-      const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
-      const assignmentId = generateId('assign');
-      const senderName = input.createdBy || currentDoctorName;
-      const studentNames = team.students
-        .filter((s) => studentIds.includes(s.id))
-        .map((s) => s.name);
-
-      const assignment: CommitteeAssignment = {
-        id: assignmentId,
-        evaluationId,
-        teamId,
-        studentIds: [...studentIds],
-        criterionIds: [...criterionIds],
-        committeeId: committee.id,
-        committeeName: committee.name,
-        assignedMembers: committee.members.map((m) => ({ ...m })),
-        deadline: deadline || undefined,
-        status: 'pending_submissions',
-        createdAt: now,
-        createdBy: senderName,
-        approvalHistory: [],
-      };
-
-      const links: MemberAccessLink[] = assignment.assignedMembers.map((member) => ({
-        id: generateId('link'),
-        assignmentId,
-        memberId: member.id,
-        memberName: member.name,
-        memberEmail: member.email,
-        token: generateToken(),
-        status: 'active',
-        createdAt: now,
-        expiresAt,
-      }));
-
-      const generatedEmails: SimulatedEmail[] = links.map((link) => ({
-        id: generateId('email'),
-        assignmentId,
-        fromName: `${senderName} (via Grouve)`,
-        fromEmail: 'evaluations@grouve.edu',
-        toName: link.memberName,
-        toEmail: link.memberEmail,
-        subject: `External Committee Evaluation: ${team.name} — ${evaluation.name}`,
-        committeeName: committee.name,
-        evaluationName: evaluation.name,
-        teamName: team.name,
-        studentNames,
-        deadline: deadline || undefined,
-        explanation: `You have been assigned as a member of ${committee.name} to independently evaluate ${studentNames.length} student(s) in ${team.name} on ${selectedCriteriaNames.join(', ')}.`,
-        magicToken: link.token,
-        createdAt: now,
-        readByRecipient: false,
-        kind: 'invitation',
-      }));
-
-      persistState((prev) => ({
+    persistState((prev) => {
+      const latest = prev.materials.find((item) => item.teamId === teamId && item.requestId === requestId);
+      const stillRequested = prev.materialRequests.some((item) => item.id === requestId && item.teamIds.includes(teamId));
+      if (!stillRequested || latest?.id !== current?.id || latest?.status !== current?.status) return prev;
+      return {
         ...prev,
-        assignments: [assignment, ...prev.assignments],
-        accessLinks: [...links, ...prev.accessLinks],
-        emails: [...generatedEmails, ...prev.emails],
-      }));
+        materials: [...prev.materials.filter((item) => item.id !== latest?.id), submission],
+      };
+    });
+  };
 
-      return { assignment, links, emails: generatedEmails, reusedExisting: false };
-    },
-    [
-      state.evaluations,
-      state.teams,
-      state.committees,
-      state.criterionOwners,
-      state.assignments,
-      state.accessLinks,
-      state.emails,
-      getTeamMaterials,
-      currentDoctorName,
-      persistState,
-    ],
-  );
+  const reviewTeamMaterials = (
+    materialId: string,
+    decision: 'approve' | 'request_changes',
+    feedback?: string,
+  ) => {
+    if (activeUser.role !== 'doctor') throw new Error('Only doctors can review submitted materials.');
+    const material = state.materials.find(({ id }) => id === materialId);
+    if (material?.status !== 'pending_approval') throw new Error('This submission is no longer awaiting approval.');
+    const message = feedback?.trim();
+    if (decision === 'request_changes' && !message) throw new Error('Enter feedback for the team.');
+    if (decision === 'approve' && (!material.items.length || material.items.some(({ file }) => !file))) {
+      throw new Error('All required files must be uploaded before approval.');
+    }
+
+    const approved = decision === 'approve';
+    persistState((prev) => ({
+      ...prev,
+      materials: prev.materials.map((item) => item.id === materialId && item.status === 'pending_approval'
+        ? {
+            ...item,
+            status: approved ? 'approved' : 'changes_requested',
+            feedback: approved ? undefined : message,
+            approvedBy: approved ? activeUser.name : undefined,
+            approvedAt: approved ? new Date().toISOString() : undefined,
+          }
+        : item),
+    }));
+  };
+
+  const buildCommitteeAssignment = (
+    committee: Committee,
+    selection: CommitteeTeamSelection,
+    teamSelection: CommitteeTeamSelection['teams'][number],
+    existingAssignments: CommitteeAssignment[],
+  ) => {
+    const { evaluationId, criterionIds, deadline } = selection;
+    const { teamId, studentIds } = teamSelection;
+    const evaluation = state.evaluations.find((e) => e.id === evaluationId);
+    const team = state.teams.find((t) => t.id === teamId);
+
+    if (!evaluation) throw new Error('Selected evaluation not found.');
+    if (!team) throw new Error('Selected team not found.');
+    if (studentIds.length === 0) {
+      throw new Error(`Select at least one eligible student for ${team.name}.`);
+    }
+    if (studentIds.some((id) => !team.students.some((student) => student.id === id))) {
+      throw new Error(`Invalid student selected for ${team.name}.`);
+    }
+    if (criterionIds.length === 0) {
+      throw new Error('Select at least one External Committee criterion.');
+    }
+
+    const selectedCriteriaNames: string[] = [];
+    for (const cId of criterionIds) {
+      const crit = evaluation.criteria.find((c) => c.id === cId);
+      if (!crit) throw new Error('Invalid criterion selected.');
+      if (resolveCriterionOwner(crit, state.criterionOwners) !== 'external_committee') {
+        throw new Error(
+          `Criterion "${crit.name}" is owned by Doctor and cannot be included in a committee form.`,
+        );
+      }
+      selectedCriteriaNames.push(crit.name);
+    }
+
+    const overlap = findAssignmentOverlap(
+      existingAssignments,
+      evaluationId,
+      studentIds,
+      criterionIds,
+    );
+    if (overlap) {
+      const stuName =
+        team.students.find((s) => s.id === overlap.studentId)?.name ||
+        state.teams.flatMap((t) => t.students).find((s) => s.id === overlap.studentId)?.name ||
+        overlap.studentId;
+      const critName =
+        evaluation.criteria.find((c) => c.id === overlap.criterionId)?.name ||
+        overlap.criterionId;
+      throw new Error(
+        `${stuName} already has an active committee assignment for "${critName}" (${overlap.committeeName}). Overlapping assignments for the same student and criterion are prevented.`,
+      );
+    }
+
+    const now = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+    const assignmentId = generateId('assign');
+    const senderName = currentDoctorName;
+    const studentNames = team.students
+      .filter((s) => studentIds.includes(s.id))
+      .map((s) => s.name);
+
+    const assignment: CommitteeAssignment = {
+      id: assignmentId,
+      evaluationId,
+      teamId,
+      studentIds: [...studentIds],
+      criterionIds: [...criterionIds],
+      committeeId: committee.id,
+      committeeName: committee.name,
+      assignedMembers: committee.members.map((m) => ({ ...m })),
+      deadline: deadline || undefined,
+      status: 'pending_submissions',
+      createdAt: now,
+      createdBy: senderName,
+      approvalHistory: [],
+    };
+
+    const links: MemberAccessLink[] = assignment.assignedMembers.map((member) => ({
+      id: generateId('link'),
+      assignmentId,
+      memberId: member.id,
+      memberName: member.name,
+      memberEmail: member.email,
+      token: generateToken(),
+      status: 'active',
+      createdAt: now,
+      expiresAt,
+    }));
+
+    const generatedEmails: SimulatedEmail[] = links.map((link) => ({
+      id: generateId('email'),
+      assignmentId,
+      fromName: `${senderName} (via Grouve)`,
+      fromEmail: 'evaluations@grouve.edu',
+      toName: link.memberName,
+      toEmail: link.memberEmail,
+      subject: `External Committee Evaluation: ${team.name} — ${evaluation.name}`,
+      committeeName: committee.name,
+      evaluationName: evaluation.name,
+      teamName: team.name,
+      studentNames,
+      deadline: deadline || undefined,
+      explanation: `You have been assigned as a member of ${committee.name} to independently evaluate ${studentNames.length} student(s) in ${team.name} on ${selectedCriteriaNames.join(', ')}.`,
+      magicToken: link.token,
+      createdAt: now,
+      readByRecipient: false,
+      kind: 'invitation',
+    }));
+
+    return { assignment, links, emails: generatedEmails };
+  };
+
+  const saveCommittee = (
+    name: string,
+    members: CommitteeMemberInput[],
+    selection?: CommitteeTeamSelection,
+    committeeId?: string,
+  ): Committee => {
+    if (activeUser.role !== 'doctor' && activeUser.role !== 'ta') {
+      throw new Error('Only staff can manage committees.');
+    }
+
+    const existing = state.committees.find((committee) => committee.id === committeeId);
+    if (committeeId && !existing) throw new Error('Committee not found.');
+
+    const committee: Committee = {
+      id: existing?.id || generateId('comm'),
+      name: name.trim(),
+      members: validateCommitteeMembers(name, members, committeeId),
+      createdAt: existing?.createdAt || new Date().toISOString(),
+      createdBy: existing?.createdBy || currentDoctorName,
+    };
+
+    const added: Array<ReturnType<typeof buildCommitteeAssignment>> = [];
+    const removedIds = new Set<string>();
+    if (selection) {
+      const current = state.assignments.filter(
+        (assignment) =>
+          assignment.committeeId === committee.id && assignment.evaluationId === selection.evaluationId,
+      );
+      for (const assignment of current) {
+        if (!selection.removedTeamIds.includes(assignment.teamId)) continue;
+        if (hasCommitteeAssignmentWork(assignment, state)) {
+          throw new Error('A team with saved committee evaluation work cannot be removed.');
+        }
+        removedIds.add(assignment.id);
+      }
+
+      const remaining = [...state.assignments];
+      const assignedTeamIds = new Set(current.map((assignment) => assignment.teamId));
+      for (const team of selection.teams) {
+        if (assignedTeamIds.has(team.teamId)) continue;
+        const result = buildCommitteeAssignment(committee, selection, team, remaining);
+        added.push(result);
+        remaining.push(result.assignment);
+        assignedTeamIds.add(team.teamId);
+      }
+    }
+
+    persistState((prev) => {
+      const removableIds = new Set(prev.assignments
+        .filter((assignment) => removedIds.has(assignment.id) && !hasCommitteeAssignmentWork(assignment, prev))
+        .map((assignment) => assignment.id));
+      return {
+        ...prev,
+        committees: existing
+          ? prev.committees.map((item) => (item.id === committee.id ? committee : item))
+          : [...prev.committees, committee],
+        assignments: [
+          ...added.map(({ assignment }) => assignment),
+          ...prev.assignments.filter((assignment) => !removableIds.has(assignment.id)),
+        ],
+        accessLinks: [
+          ...added.flatMap(({ links }) => links),
+          ...prev.accessLinks.map((link): MemberAccessLink =>
+            removableIds.has(link.assignmentId) ? { ...link, status: 'revoked' } : link,
+          ),
+        ],
+        emails: [...added.flatMap(({ emails }) => emails), ...prev.emails],
+      };
+    });
+    return committee;
+  };
 
   const resendInvitationEmail = useCallback(
     (assignmentId: string, memberEmail: string): SimulatedEmail => {
@@ -1175,7 +1276,7 @@ export const EvaluationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     (
       assignmentId: string,
       memberEmail: string,
-      draftMap: Record<string, Record<string, string>>,
+      form: MemberEvaluationForm,
     ) => {
       const emailKey = memberEmail.trim().toLowerCase();
       persistState((prev) => ({
@@ -1184,7 +1285,14 @@ export const EvaluationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           ...prev.memberDrafts,
           [assignmentId]: {
             ...(prev.memberDrafts[assignmentId] || {}),
-            [emailKey]: draftMap,
+            [emailKey]: form.scores,
+          },
+        },
+        memberDraftFeedback: {
+          ...prev.memberDraftFeedback,
+          [assignmentId]: {
+            ...prev.memberDraftFeedback?.[assignmentId],
+            [emailKey]: form.feedback,
           },
         },
       }));
@@ -1194,14 +1302,17 @@ export const EvaluationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   const submitMemberEvaluation = useCallback(
     (
-      actor: { token?: string; memberEmail?: string },
+      token: string | null,
       assignmentId: string,
-      rawScores: Record<string, Record<string, string>>,
+      form: MemberEvaluationForm,
+      expectedRevision?: number,
     ): MemberSubmission => {
-      let resolvedEmail = actor.memberEmail?.trim().toLowerCase();
+      let resolvedEmail = activeUser.role === 'committee_member'
+        ? activeUser.email.toLowerCase()
+        : undefined;
 
-      if (actor.token) {
-        const link = state.accessLinks.find((l) => l.token === actor.token);
+      if (token) {
+        const link = state.accessLinks.find((l) => l.token === token);
         if (!link) throw new Error('Invalid access link.');
         if (link.status === 'revoked') {
           throw new Error('Your access has been revoked.');
@@ -1241,8 +1352,14 @@ export const EvaluationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           s.assignmentId === assignmentId &&
           s.memberEmail.toLowerCase() === member.email.toLowerCase(),
       );
-      if (existingSub) {
+      if (expectedRevision === undefined && existingSub) {
         throw new Error('You have already submitted scores for this assignment.');
+      }
+      if (expectedRevision !== undefined && !existingSub) {
+        throw new Error('Only your own submitted evaluation can be edited.');
+      }
+      if (existingSub && (existingSub.revisionHistory?.length ?? 0) !== expectedRevision) {
+        throw new Error('This evaluation changed while you were editing. Reopen Edit Grade to continue.');
       }
 
       const evaluation = state.evaluations.find((e) => e.id === assignment.evaluationId);
@@ -1259,26 +1376,63 @@ export const EvaluationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const validation = validateMemberFormScores(
         assignedStudents,
         selectedCriteria,
-        rawScores,
+        form.scores,
       );
       if (!validation.valid || !validation.scores) {
         throw new Error(validation.error || 'Please complete all required scores.');
       }
 
-      const submission: MemberSubmission = {
-        id: generateId('sub'),
-        assignmentId,
-        memberId: member.id,
-        memberName: member.name,
-        memberEmail: member.email,
-        scores: validation.scores,
-        submittedAt: new Date().toISOString(),
-      };
+      const scores = validation.scores;
+      const feedback = Object.fromEntries(assignedStudents.flatMap(({ id }) => {
+        const text = form.feedback[id]?.trim();
+        return text ? [[id, text]] : [];
+      }));
+      if (existingSub && assignedStudents.every(({ id }) =>
+        (feedback[id] || '') === (existingSub.feedback?.[id] || '') &&
+        selectedCriteria.every(({ id: criterionId }) =>
+          scores[id][criterionId] === existingSub.scores[id]?.[criterionId],
+        ),
+      )) {
+        throw new Error('Change a score or feedback before saving.');
+      }
+
+      const now = new Date().toISOString();
+      const submission: MemberSubmission = existingSub
+        ? {
+            ...existingSub,
+            scores,
+            feedback,
+            updatedAt: now,
+            revisionHistory: [
+              ...(existingSub.revisionHistory ?? []),
+              {
+                scores: existingSub.scores,
+                feedback: existingSub.feedback,
+                savedAt: existingSub.updatedAt || existingSub.submittedAt,
+              },
+            ],
+          }
+        : {
+            id: generateId('sub'),
+            assignmentId,
+            memberId: member.id,
+            memberName: member.name,
+            memberEmail: member.email,
+            scores,
+            feedback,
+            submittedAt: now,
+          };
 
       persistState((prev) => {
-        const nextSubmissions = [...prev.submissions, submission];
+        const currentSubmission = prev.submissions.find((item) =>
+          item.assignmentId === assignmentId && item.memberEmail.toLowerCase() === resolvedEmail,
+        );
+        if (currentSubmission !== existingSub) return prev;
+        const nextSubmissions = existingSub
+          ? prev.submissions.map((item) => item.id === existingSub.id ? submission : item)
+          : [...prev.submissions, submission];
         const nextAssignments = prev.assignments.map((a) => {
-          if (a.id !== assignmentId || a.status === 'approved') return a;
+          if (a.id !== assignmentId) return a;
           const progress = getAssignmentProgress(a, nextSubmissions);
           return {
             ...a,
@@ -1296,7 +1450,7 @@ export const EvaluationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
       return submission;
     },
-    [state.accessLinks, state.assignments, state.submissions, state.evaluations, state.teams, persistState],
+    [activeUser, state.accessLinks, state.assignments, state.submissions, state.evaluations, state.teams, persistState],
   );
 
   const approveCommitteeAssignment = useCallback(
@@ -1304,7 +1458,7 @@ export const EvaluationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const assignment = state.assignments.find((a) => a.id === assignmentId);
       if (!assignment) throw new Error('Assignment not found.');
       if (assignment.status === 'approved') {
-        throw new Error('This committee assignment is already approved and locked.');
+        throw new Error('This committee assignment is already approved.');
       }
 
       const averages = calculateAssignmentAverages(assignment, state.submissions);
@@ -1330,6 +1484,8 @@ export const EvaluationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             memberEmail: m.email,
             submittedAt: sub.submittedAt,
             scores: sub.scores,
+            feedback: sub.feedback,
+            updatedAt: sub.updatedAt,
           };
         }),
       };
@@ -1346,6 +1502,11 @@ export const EvaluationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       }
 
       persistState((prev) => {
+        const current = prev.assignments.find((item) => item.id === assignmentId);
+        if (current !== assignment || Object.values(progress.submissionsByMemberEmail)
+          .some((submission) => !prev.submissions.includes(submission))) {
+          return prev;
+        }
         const nextOfficial = { ...prev.officialScores };
         for (const studentId of assignment.studentIds) {
           const stuScores = { ...(nextOfficial[studentId] || {}) };
@@ -1385,6 +1546,7 @@ export const EvaluationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     const fresh = createInitialDemoState();
     localStorage.setItem(STORAGE_KEY, JSON.stringify(fresh));
     setState(fresh);
+    void clearMaterialFiles().catch((error) => console.error('Could not clear demo material files:', error));
     setActiveUser(DEFAULT_DOCTOR_USER);
   }, []);
 
@@ -1394,20 +1556,23 @@ export const EvaluationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         state,
         backendConnected,
         activeUser,
+        canManageCombinedEvaluations,
         allDemoUsers,
         setActiveUser,
         getTeamEvaluation,
         saveDoctorScores,
         createEvaluation,
         updateEvaluation,
+        completeEvaluation,
+        createCombinedEvaluation,
+        approveCombinedEvaluation,
         downloadEvaluationExport,
-        createCommittee,
-        updateCommittee,
-        getTeamMaterials,
+        saveCommittee,
+        createMaterialRequest,
+        getMaterialSubmission,
+        getCommitteeMaterials,
         submitTeamMaterials,
-        approveTeamMaterials,
-        revokeTeamMaterialsApproval,
-        createCommitteeAssignment,
+        reviewTeamMaterials,
         resendInvitationEmail,
         markEmailRead,
         expireAccessLink,

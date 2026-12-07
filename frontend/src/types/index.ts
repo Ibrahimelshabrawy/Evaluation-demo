@@ -10,6 +10,7 @@ export interface Student {
 
 export interface Team {
   id: string;
+  cohortId?: string;
   name: string;
   projectTitle?: string;
   supervisingDoctors: string[];
@@ -35,6 +36,23 @@ export interface Evaluation {
   maxTotalScore?: number;
   criteria: EvaluationCriterion[];
   createdAt?: string;
+  cohortId?: string;
+  completedAt?: string;
+}
+
+export interface CombinedEvaluationInput {
+  name: string;
+  sourceEvaluationIds: string[];
+}
+
+export interface CombinedEvaluation extends CombinedEvaluationInput {
+  id: string;
+  cohortId: string;
+  approvals: Record<string, {
+    approvedAt: string;
+    sourceGrades: Array<{ score: number; maxScore: number; criterionScores?: Record<string, number | null> }>;
+    needsReview?: boolean;
+  }>;
 }
 
 export interface StudentScoreRow {
@@ -92,24 +110,42 @@ export interface Committee {
   createdBy: string;
 }
 
-export type MaterialStatus = 'not_submitted' | 'pending_approval' | 'approved';
+export type MaterialStatus = 'not_submitted' | 'pending_approval' | 'changes_requested' | 'approved';
 
 export interface ProjectMaterialItem {
   id: string;
   label: string;
-  type: 'report' | 'presentation' | 'repository';
-  summary: string;
+  extensions?: string[];
+  summary?: string;
+  file?: { name: string; size: number; type: string; demoText?: string };
 }
 
-export interface MaterialReadiness {
+export interface MaterialRequestInput {
+  title: string;
+  instructions: string;
+  deadline: string;
+  teamIds: string[];
+  extensions: string[];
+}
+
+export interface MaterialRequest extends Omit<MaterialRequestInput, 'extensions' | 'deadline'> {
+  id: string;
+  deadline?: string;
+  evaluationId?: string; // Compatibility with previously scoped requests.
+  items: ProjectMaterialItem[];
+}
+
+export interface MaterialSubmission {
+  requestId: string;
   id: string;
   teamId: string;
-  evaluationId: string;
   status: MaterialStatus;
   submittedBy?: string;
+  submittedById?: string;
   submittedAt?: string;
   approvedBy?: string;
   approvedAt?: string;
+  feedback?: string;
   items: ProjectMaterialItem[];
 }
 
@@ -127,23 +163,34 @@ export interface MemberAccessLink {
   expiresAt: string;
 }
 
-export interface MemberSubmission {
+interface MemberEvaluationValues {
+  /** Map of [studentId][criterionId] to numeric score */
+  scores: Record<string, Record<string, number>>;
+  /** Optional feedback by student ID */
+  feedback?: Record<string, string>;
+}
+
+interface MemberEvaluationRevision extends MemberEvaluationValues {
+  savedAt: string;
+}
+
+export interface MemberSubmission extends MemberEvaluationValues {
   id: string;
   assignmentId: string;
   memberId: string;
   memberName: string;
   memberEmail: string;
-  /** Map of [studentId][criterionId] -> numeric score */
-  scores: Record<string, Record<string, number>>;
   submittedAt: string;
+  updatedAt?: string;
+  revisionHistory?: MemberEvaluationRevision[];
 }
 
-export interface MemberSubmissionSnapshot {
+export interface MemberSubmissionSnapshot extends MemberEvaluationValues {
   memberId: string;
   memberName: string;
   memberEmail: string;
   submittedAt: string;
-  scores: Record<string, Record<string, number>>;
+  updatedAt?: string;
 }
 
 export interface ApprovalHistoryEntry {
@@ -213,17 +260,21 @@ export interface DemoUser {
 export interface DemoStoreState {
   teams: Team[];
   evaluations: Evaluation[];
+  combinedEvaluations: CombinedEvaluation[];
   /** Official scores persisted in demo mode: [studentId][criterionId] -> number */
   officialScores: Record<string, Record<string, number>>;
   /** Preserves criterion ownership metadata even when backend API has no owner column */
   criterionOwners: Record<string, CriterionOwner>;
   committees: Committee[];
-  materials: MaterialReadiness[];
+  materials: MaterialSubmission[];
+  materialRequests: MaterialRequest[];
   assignments: CommitteeAssignment[];
   accessLinks: MemberAccessLink[];
   submissions: MemberSubmission[];
   /** Persisted in-progress draft scores: [assignmentId][memberEmailLower][studentId][criterionId] -> string */
   memberDrafts: Record<string, Record<string, Record<string, Record<string, string>>>>;
+  /** Optional draft feedback by assignment, member email, and student ID */
+  memberDraftFeedback?: Record<string, Record<string, Record<string, string>>>;
   /** Simulated email client records (inbox + sent) */
   emails: SimulatedEmail[];
 }

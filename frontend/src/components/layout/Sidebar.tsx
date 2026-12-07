@@ -1,162 +1,111 @@
-import React, { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
-  ClipboardList,
-  UserCheck,
-  LayoutDashboard,
-  Send,
-  BarChart3,
-  RotateCcw,
-  X,
+  BarChart3, ClipboardList, FileText, RotateCcw, UserCheck, Users, X,
 } from 'lucide-react';
 import { useEvaluationStore } from '../../context/EvaluationContext';
+import type { DemoUserRole } from '../../types';
 import { Modal } from '../common/Modal';
 
-export type NavTab =
-  | 'overview'
-  | 'evaluations'
-  | 'committees'
-  | 'assignments'
-  | 'results';
+const sections = [
+  { id: 'evaluations', label: 'Evaluations', icon: ClipboardList },
+  { id: 'committees', label: 'Committees', icon: Users },
+  { id: 'materials', label: 'Materials', icon: FileText },
+  { id: 'committee-approvals', label: 'Committee Approvals', icon: UserCheck },
+  { id: 'results', label: 'Results', icon: BarChart3 },
+] as const;
 
-interface SidebarProps {
-  activeTab: NavTab;
-  setActiveTab: (tab: NavTab) => void;
-  isMobileOpen: boolean;
-  onCloseMobile: () => void;
+type Section = typeof sections[number];
+export type SectionId = Section['id'];
+
+export function getWorkspaceSections(role: DemoUserRole) {
+  return sections.filter(({ id }) => {
+    if (role === 'student') return id === 'materials' || id === 'results';
+    if (role === 'committee_member') return false;
+    if (id === 'materials') return role === 'doctor';
+    return true;
+  });
 }
 
-export const Sidebar: React.FC<SidebarProps> = ({
-  activeTab,
-  setActiveTab,
-  isMobileOpen,
-  onCloseMobile,
-}) => {
-  const { state, resetDemoData } = useEvaluationStore();
+export function Sidebar({ sections, activeSection, counts, isMobileOpen, onCloseMobile, onNavigate, showReset }: {
+  sections: Section[];
+  activeSection?: SectionId;
+  counts: Partial<Record<SectionId, number>>;
+  isMobileOpen: boolean;
+  onCloseMobile: () => void;
+  onNavigate: () => void;
+  showReset: boolean;
+}) {
+  const { activeUser, resetDemoData } = useEvaluationStore();
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const closeButton = useRef<HTMLButtonElement>(null);
 
-  const readyToApproveCount = state.assignments.filter(
-    (a) => a.status === 'ready_for_approval',
-  ).length;
-
-  const handleSelectTab = (tab: NavTab) => {
-    setActiveTab(tab);
-    onCloseMobile();
-  };
+  useEffect(() => {
+    const close = closeButton.current;
+    if (!isMobileOpen || !close?.getClientRects().length) return;
+    const previousFocus = document.activeElement;
+    close.focus();
+    return () => {
+      if (previousFocus instanceof HTMLElement) previousFocus.focus();
+    };
+  }, [isMobileOpen]);
 
   return (
     <>
       {isMobileOpen && (
-        <div className="sidebar-mobile-backdrop" onClick={onCloseMobile} />
+        <div className="sidebar-mobile-backdrop" aria-hidden="true" onClick={onCloseMobile} />
       )}
-
-      <aside className={`app-sidebar ${isMobileOpen ? 'mobile-open' : ''}`}>
+      <aside id="workspace-navigation" className={'app-sidebar' + (isMobileOpen ? ' mobile-open' : '')}
+        onKeyDown={(event) => { if (event.key === 'Escape') onCloseMobile(); }}>
         <div className="sidebar-header">
-          <div className="sidebar-logo-icon">G</div>
+          <div className="sidebar-logo-icon" aria-hidden="true">G</div>
           <div className="sidebar-brand-text">
             <span className="sidebar-title">Grouve</span>
             <span className="sidebar-subtitle">Academic Evaluations</span>
           </div>
-          <button
-            type="button"
-            className="sidebar-mobile-close"
-            onClick={onCloseMobile}
-            aria-label="Close navigation menu"
-          >
-            <X size={18} />
+          <button type="button" className="sidebar-mobile-close" ref={closeButton}
+            onClick={onCloseMobile} aria-label="Close navigation menu">
+            <X size={18} aria-hidden="true" />
           </button>
         </div>
-
         <nav className="sidebar-nav" aria-label="Main navigation">
-          <button
-            type="button"
-            className={`nav-link-btn ${activeTab === 'overview' ? 'active' : ''}`}
-            onClick={() => handleSelectTab('overview')}
-          >
-            <LayoutDashboard size={17} />
-            <span>Overview</span>
-          </button>
-
-          <button
-            type="button"
-            className={`nav-link-btn ${activeTab === 'evaluations' ? 'active' : ''}`}
-            onClick={() => handleSelectTab('evaluations')}
-          >
-            <ClipboardList size={17} />
-            <span>Evaluations</span>
-          </button>
-
-          <button
-            type="button"
-            className={`nav-link-btn ${activeTab === 'committees' ? 'active' : ''}`}
-            onClick={() => handleSelectTab('committees')}
-          >
-            <UserCheck size={17} />
-            <span>Committees</span>
-          </button>
-
-          <button
-            type="button"
-            className={`nav-link-btn ${activeTab === 'assignments' ? 'active' : ''}`}
-            onClick={() => handleSelectTab('assignments')}
-          >
-            <Send size={17} />
-            <span>Committee Assignments</span>
-          </button>
-
-          <button
-            type="button"
-            className={`nav-link-btn ${activeTab === 'results' ? 'active' : ''}`}
-            onClick={() => handleSelectTab('results')}
-          >
-            <BarChart3 size={17} />
-            <span>Results</span>
-            {readyToApproveCount > 0 && (
-              <span className="nav-count-pill">{readyToApproveCount}</span>
-            )}
-          </button>
+          {sections.map(({ id, label, icon: Icon }) => {
+            const count = counts[id];
+            return (
+              <a key={id} href={'#' + id} className={'nav-link-btn' + (activeSection === id ? ' active' : '')}
+                aria-current={activeSection === id ? 'page' : undefined} onClick={(event) => {
+                  if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+                  onCloseMobile();
+                  onNavigate();
+                }}>
+                <Icon size={17} aria-hidden="true" />
+                <span>{label}</span>
+                {count !== undefined && (
+                  <span className={'nav-count-pill' + (count === 0 ? ' empty' : '')}
+                    aria-label={count + (activeUser.role === 'student' ? ' requests to complete' : ' pending approvals')}>{count}</span>
+                )}
+              </a>
+            );
+          })}
         </nav>
-
-        <div className="sidebar-footer">
-          <button
-            type="button"
-            className="reset-demo-btn"
-            onClick={() => setConfirmResetOpen(true)}
-            title="Restore initial sample evaluations, committees, emails, and scores"
-          >
-            <RotateCcw size={14} />
-            <span>Reset Demo Data</span>
-          </button>
-        </div>
+        {showReset && (
+          <div className="sidebar-footer">
+            <button type="button" className="reset-demo-btn" onClick={() => setConfirmResetOpen(true)}>
+              <RotateCcw size={14} aria-hidden="true" /> Reset Demo Data
+            </button>
+          </div>
+        )}
       </aside>
-
-      <Modal
-        isOpen={confirmResetOpen}
-        onClose={() => setConfirmResetOpen(false)}
-        title="Reset Demo Data?"
-        subtitle="Restores all sample teams, evaluations, committees, simulated emails, and scores to their initial state."
-        maxWidth="420px"
-      >
+      <Modal isOpen={confirmResetOpen} onClose={() => setConfirmResetOpen(false)} title="Reset Demo Data?"
+        subtitle="Restores all sample teams, evaluations, committees, emails, and scores to their initial state." maxWidth="420px">
         <div className="modal-actions">
-          <button
-            type="button"
-            className="btn btn-secondary"
-            onClick={() => setConfirmResetOpen(false)}
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => {
-              resetDemoData();
-              setConfirmResetOpen(false);
-              onCloseMobile();
-            }}
-          >
-            Confirm Reset
-          </button>
+          <button type="button" className="btn btn-secondary" onClick={() => setConfirmResetOpen(false)}>Cancel</button>
+          <button type="button" className="btn btn-primary" onClick={() => {
+            resetDemoData();
+            setConfirmResetOpen(false);
+            onCloseMobile();
+          }}>Confirm Reset</button>
         </div>
       </Modal>
     </>
   );
-};
+}

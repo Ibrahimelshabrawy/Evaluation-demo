@@ -1,6 +1,9 @@
+import { MaterialFiles } from '../components/evaluation/MaterialFileActions';
 import React, { useEffect, useMemo, useState } from 'react';
 import { useEvaluationStore } from '../context/EvaluationContext';
 import { Badge } from '../components/common/Badge';
+import { Progress } from '../components/common/Progress';
+import { Modal } from '../components/common/Modal';
 import {
   Clock,
   ShieldAlert,
@@ -10,10 +13,9 @@ import {
   FileText,
   ArrowLeft,
   ArrowRight,
-  Lock,
+  Pencil,
   Send,
   Save,
-  Users,
   Check,
 } from 'lucide-react';
 import { formatScoreDisplay } from '../utils/committeeCalculations';
@@ -34,7 +36,7 @@ export const ExternalPortalPage: React.FC<ExternalPortalPageProps> = ({
   const {
     state,
     activeUser,
-    getTeamMaterials,
+    getCommitteeMaterials,
     requestNewMagicLinkByEmail,
     saveMemberDraftScores,
     submitMemberEvaluation,
@@ -60,6 +62,15 @@ export const ExternalPortalPage: React.FC<ExternalPortalPageProps> = ({
   const [draftScores, setDraftScores] = useState<
     Record<string, Record<string, Record<string, string>>>
   >({});
+  const [draftFeedback, setDraftFeedback] = useState<Record<string, Record<string, string>>>({});
+  const [revision, setRevision] = useState<{
+    assignmentId: string;
+    memberEmail: string;
+    version: number;
+    scores: Record<string, Record<string, string>>;
+    feedback: Record<string, string>;
+  } | null>(null);
+  const [isConfirmOpen, setIsConfirmOpen] = useState(false);
   const [feedbackMsg, setFeedbackMsg] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -81,10 +92,20 @@ export const ExternalPortalPage: React.FC<ExternalPortalPageProps> = ({
       }
     });
     setDraftScores(hydrated);
-  }, [resolvedMemberEmail, state.memberDrafts]);
+
+    const hydratedFeedback: Record<string, Record<string, string>> = {};
+    Object.entries(state.memberDraftFeedback || {}).forEach(([assignId, byEmail]) => {
+      if (byEmail[emailKey]) {
+        hydratedFeedback[assignId] = byEmail[emailKey];
+      }
+    });
+    setDraftFeedback(hydratedFeedback);
+  }, [resolvedMemberEmail, state.memberDrafts, state.memberDraftFeedback]);
 
   useEffect(() => {
     setActiveAssignmentId(null);
+    setRevision(null);
+    setIsConfirmOpen(false);
     setSelectedStudentIdx(0);
     setFeedbackMsg(null);
     setRequestResult(null);
@@ -234,14 +255,20 @@ export const ExternalPortalPage: React.FC<ExternalPortalPageProps> = ({
           s.memberEmail.toLowerCase() === resolvedMemberEmail.toLowerCase(),
       );
       const isSubmitted = Boolean(mySubmission);
-      const materials = getTeamMaterials(team.id, evaluation.id);
+      const activeRevision = revision?.assignmentId === activeAssignment.id &&
+        revision.memberEmail === resolvedMemberEmail ? revision : null;
+      const isEditing = Boolean(activeRevision);
+      const isReadOnly = isSubmitted && !isEditing;
+      const currentScores = activeRevision?.scores ?? draftScores[activeAssignment.id] ?? {};
+      const currentFeedback = activeRevision?.feedback ?? draftFeedback[activeAssignment.id] ?? {};
+      const materials = getCommitteeMaterials(team.id, evaluation.id);
 
       const isStudentComplete = (stuId: string): boolean => {
         return selectedCriteria.every((crit) => {
-          if (isSubmitted && mySubmission) {
+          if (isReadOnly && mySubmission) {
             return typeof mySubmission.scores[stuId]?.[crit.id] === 'number';
           }
-          const raw = draftScores[activeAssignment.id]?.[stuId]?.[crit.id];
+          const raw = currentScores[stuId]?.[crit.id];
           if (raw === undefined || raw.trim() === '') return false;
           const num = Number(raw);
           return Number.isFinite(num) && num >= 0 && num <= crit.maxScore;
@@ -254,16 +281,56 @@ export const ExternalPortalPage: React.FC<ExternalPortalPageProps> = ({
 
       const handleScoreChange = (stuId: string, critId: string, val: string) => {
         setFeedbackMsg(null);
-        setDraftScores((prev) => ({
-          ...prev,
-          [activeAssignment.id]: {
-            ...(prev[activeAssignment.id] || {}),
-            [stuId]: {
-              ...(prev[activeAssignment.id]?.[stuId] || {}),
-              [critId]: val,
-            },
-          },
-        }));
+        const scores = {
+          ...currentScores,
+          [stuId]: { ...currentScores[stuId], [critId]: val },
+        };
+        if (activeRevision) {
+          setRevision({ ...activeRevision, scores });
+        } else {
+          setDraftScores((previous) => ({ ...previous, [activeAssignment.id]: scores }));
+        }
+      };
+
+      const handleFeedbackChange = (studentId: string, value: string) => {
+        setFeedbackMsg(null);
+        const feedback = { ...currentFeedback, [studentId]: value };
+        if (activeRevision) {
+          setRevision({ ...activeRevision, feedback });
+        } else {
+          setDraftFeedback((previous) => ({ ...previous, [activeAssignment.id]: feedback }));
+        }
+      };
+
+      const saveDraft = () => {
+        if (!isSubmitted) {
+          saveMemberDraftScores(activeAssignment.id, resolvedMemberEmail, {
+            scores: currentScores,
+            feedback: currentFeedback,
+          });
+        }
+      };
+
+      const handleStartEdit = () => {
+        if (!mySubmission) return;
+        const scores = Object.fromEntries(Object.entries(mySubmission.scores).map(([id, values]) => [
+          id,
+          Object.fromEntries(Object.entries(values).map(([criterionId, value]) => [criterionId, String(value)])),
+        ]));
+        setFeedbackMsg(null);
+        setRevision({
+          assignmentId: activeAssignment.id,
+          memberEmail: resolvedMemberEmail,
+          version: mySubmission.revisionHistory?.length ?? 0,
+          scores,
+          feedback: mySubmission.feedback ?? {},
+        });
+      };
+
+      const handleCancelEdit = () => {
+        setRevision(null);
+        setIsConfirmOpen(false);
+        setFeedbackMsg(null);
       };
 
       const handleSaveAndContinue = () => {
@@ -271,7 +338,7 @@ export const ExternalPortalPage: React.FC<ExternalPortalPageProps> = ({
         setFeedbackMsg(null);
 
         for (const crit of selectedCriteria) {
-          const raw = draftScores[activeAssignment.id]?.[currentStudent.id]?.[crit.id];
+          const raw = currentScores[currentStudent.id]?.[crit.id];
           if (raw !== undefined && raw.trim() !== '') {
             const num = Number(raw);
             if (!Number.isFinite(num) || num < 0 || num > crit.maxScore) {
@@ -284,11 +351,7 @@ export const ExternalPortalPage: React.FC<ExternalPortalPageProps> = ({
           }
         }
 
-        saveMemberDraftScores(
-          activeAssignment.id,
-          resolvedMemberEmail,
-          draftScores[activeAssignment.id] || {},
-        );
+        saveDraft();
 
         if (safeStudentIdx < assignedStudents.length - 1) {
           setSelectedStudentIdx(safeStudentIdx + 1);
@@ -305,18 +368,24 @@ export const ExternalPortalPage: React.FC<ExternalPortalPageProps> = ({
       };
 
       const handleSubmitAll = () => {
+        setIsConfirmOpen(false);
         setFeedbackMsg(null);
         try {
-          const currentDraft = draftScores[activeAssignment.id] || {};
-          saveMemberDraftScores(activeAssignment.id, resolvedMemberEmail, currentDraft);
+          saveDraft();
           submitMemberEvaluation(
-            token ? { token } : { memberEmail: resolvedMemberEmail },
+            token,
             activeAssignment.id,
-            currentDraft,
+            { scores: currentScores, feedback: currentFeedback },
+            activeRevision?.version,
           );
+          setRevision(null);
           setFeedbackMsg({
             type: 'success',
-            text: 'All student evaluations submitted and locked.',
+            text: activeRevision
+              ? activeAssignment.approvalHistory.length > 0
+                ? 'Changes saved. The revised result is awaiting staff review.'
+                : 'Changes saved to your evaluation.'
+              : 'All student evaluations submitted.',
           });
         } catch (err: unknown) {
           setFeedbackMsg({
@@ -333,27 +402,18 @@ export const ExternalPortalPage: React.FC<ExternalPortalPageProps> = ({
               type="button"
               className="back-link-btn"
               onClick={() => {
-                if (!isSubmitted) {
-                  saveMemberDraftScores(
-                    activeAssignment.id,
-                    resolvedMemberEmail,
-                    draftScores[activeAssignment.id] || {},
-                  );
-                }
+                saveDraft();
                 setActiveAssignmentId(null);
+                setRevision(null);
+                setIsConfirmOpen(false);
                 setFeedbackMsg(null);
               }}
             >
               <ArrowLeft size={15} />
-              <span>All Assigned Evaluations</span>
+              <span>Assigned Teams</span>
             </button>
 
-            <div className="portal-progress-pill">
-              <strong>
-                {completedStudentsCount} / {assignedStudents.length}
-              </strong>{' '}
-              students scored
-            </div>
+
           </div>
 
           <div className="portal-eval-header">
@@ -365,13 +425,18 @@ export const ExternalPortalPage: React.FC<ExternalPortalPageProps> = ({
                 {activeAssignment.committeeName} • {team.projectTitle || 'Graduation Project'}
               </p>
             </div>
-            <Badge variant={isSubmitted ? 'success' : 'warning'}>
-              {isSubmitted ? 'Submitted' : 'In Progress'}
-            </Badge>
+            <div className="portal-eval-progress">
+              <Badge variant={isReadOnly ? 'success' : 'neutral'}>
+                {isEditing ? 'Editing Grades' : isSubmitted ? 'Submitted' : 'In Progress'}
+              </Badge>
+              <Progress value={completedStudentsCount} total={assignedStudents.length}
+                label="Student scoring progress" unit="students scored" />
+            </div>
           </div>
 
           {feedbackMsg && (
             <div
+              role={feedbackMsg.type === 'error' ? 'alert' : 'status'}
               className={
                 feedbackMsg.type === 'success' ? 'form-success-alert' : 'form-error-alert'
               }
@@ -390,7 +455,7 @@ export const ExternalPortalPage: React.FC<ExternalPortalPageProps> = ({
               <div className="roster-header">
                 <span>Students ({assignedStudents.length})</span>
               </div>
-              <div className="roster-list">
+              <nav className="roster-list" aria-label="Students in this evaluation">
                 {assignedStudents.map((stu, idx) => {
                   const done = isStudentComplete(stu.id);
                   const isSelected = idx === safeStudentIdx;
@@ -399,14 +464,9 @@ export const ExternalPortalPage: React.FC<ExternalPortalPageProps> = ({
                       key={stu.id}
                       type="button"
                       className={`roster-student-btn ${isSelected ? 'active' : ''}`}
+                      aria-current={isSelected ? true : undefined}
                       onClick={() => {
-                        if (!isSubmitted) {
-                          saveMemberDraftScores(
-                            activeAssignment.id,
-                            resolvedMemberEmail,
-                            draftScores[activeAssignment.id] || {},
-                          );
-                        }
+                        saveDraft();
                         setSelectedStudentIdx(idx);
                         setFeedbackMsg(null);
                       }}
@@ -422,21 +482,16 @@ export const ExternalPortalPage: React.FC<ExternalPortalPageProps> = ({
                     </button>
                   );
                 })}
-              </div>
+              </nav>
 
-              {materials.status === 'approved' && (
-                <div className="roster-materials-block">
-                  <div className="roster-materials-title">
+              {materials.length > 0 && (
+                <details className="roster-materials-block">
+                  <summary className="roster-materials-title">
                     <FileText size={13} />
                     <span>Project Materials</span>
-                  </div>
-                  {materials.items.map((item) => (
-                    <div key={item.id} className="roster-material-item">
-                      <strong>{item.label}</strong>
-                      <span>{item.summary}</span>
-                    </div>
-                  ))}
-                </div>
+                  </summary>
+                  {materials.map((submission) => <MaterialFiles key={submission.id} submission={submission} />)}
+                </details>
               )}
             </aside>
 
@@ -457,14 +512,14 @@ export const ExternalPortalPage: React.FC<ExternalPortalPageProps> = ({
                   </div>
                 </div>
 
-                <div className="criteria-scoring-list">
+                <div className="criteria-scoring-list" role="group" aria-label="Scores by criterion">
                   {selectedCriteria.map((crit) => {
                     const submittedVal = mySubmission?.scores?.[currentStudent.id]?.[crit.id];
                     const rawVal =
-                      draftScores[activeAssignment.id]?.[currentStudent.id]?.[crit.id] ?? '';
+                      currentScores[currentStudent.id]?.[crit.id] ?? '';
                     const numVal = rawVal.trim() === '' ? NaN : Number(rawVal);
                     const isInvalid =
-                      !isSubmitted &&
+                      !isReadOnly &&
                       rawVal.trim() !== '' &&
                       (!Number.isFinite(numVal) || numVal < 0 || numVal > crit.maxScore);
 
@@ -484,14 +539,14 @@ export const ExternalPortalPage: React.FC<ExternalPortalPageProps> = ({
                             <p className="crit-scoring-desc">{crit.description}</p>
                           )}
                           {isInvalid && (
-                            <p className="crit-validation-error">
+                            <p className="crit-validation-error" id={`score-error-${crit.id}`}>
                               Enter a score between 0 and {crit.maxScore}.
                             </p>
                           )}
                         </div>
 
                         <div className="crit-scoring-input-box">
-                          {isSubmitted ? (
+                          {isReadOnly ? (
                             <div className="submitted-score-display">
                               <strong>{formatScoreDisplay(submittedVal)}</strong>
                               <span>/ {formatScoreDisplay(crit.maxScore)}</span>
@@ -508,13 +563,64 @@ export const ExternalPortalPage: React.FC<ExternalPortalPageProps> = ({
                               onChange={(e) =>
                                 handleScoreChange(currentStudent.id, crit.id, e.target.value)
                               }
-                              aria-label={`${currentStudent.name} ${crit.name}`}
+                              aria-label={`${crit.name} score for ${currentStudent.name}`}
+                              aria-invalid={isInvalid || undefined}
+                              aria-describedby={isInvalid ? `score-error-${crit.id}` : undefined}
                             />
                           )}
                         </div>
                       </div>
                     );
                   })}
+                </div>
+
+                <div className="scoring-feedback">
+                  <div className="form-group">
+                    {isReadOnly ? (
+                      <>
+                        <div className="form-label">Feedback for {currentStudent.name}</div>
+                        <p style={{ whiteSpace: 'pre-wrap' }}>
+                          {mySubmission?.feedback?.[currentStudent.id] || 'No feedback recorded.'}
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <label className="form-label" htmlFor="student-feedback">
+                          Feedback for {currentStudent.name} (optional)
+                        </label>
+                        <textarea
+                          id="student-feedback"
+                          className="form-input"
+                          rows={3}
+                          value={currentFeedback[currentStudent.id] || ''}
+                          onChange={(event) => handleFeedbackChange(currentStudent.id, event.target.value)}
+                        />
+                      </>
+                    )}
+                  </div>
+                  {mySubmission?.revisionHistory && mySubmission.revisionHistory.length > 0 && (
+                    <details className="grade-history">
+                      <summary>Grade history for {currentStudent.name}</summary>
+                      <ul>
+                        {[...mySubmission.revisionHistory].reverse().map((entry, index) => (
+                          <li key={index}>
+                            <time dateTime={entry.savedAt}>{new Date(entry.savedAt).toLocaleString()}</time>
+                            <ul>
+                              {selectedCriteria.map((criterion) => (
+                                <li key={criterion.id}>
+                                  {criterion.name}{' '}
+                                  <strong>{formatScoreDisplay(entry.scores[currentStudent.id]?.[criterion.id])}</strong>
+                                </li>
+                              ))}
+                            </ul>
+                            {entry.feedback?.[currentStudent.id] && (
+                              <p style={{ whiteSpace: 'pre-wrap' }}>{entry.feedback[currentStudent.id]}</p>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
                 </div>
 
                 <div className="scoring-panel-footer">
@@ -524,19 +630,13 @@ export const ExternalPortalPage: React.FC<ExternalPortalPageProps> = ({
                       className="btn btn-secondary"
                       disabled={safeStudentIdx === 0}
                       onClick={() => {
-                        if (!isSubmitted) {
-                          saveMemberDraftScores(
-                            activeAssignment.id,
-                            resolvedMemberEmail,
-                            draftScores[activeAssignment.id] || {},
-                          );
-                        }
+                        saveDraft();
                         setSelectedStudentIdx(Math.max(0, safeStudentIdx - 1));
                         setFeedbackMsg(null);
                       }}
                     >
                       <ArrowLeft size={14} />
-                      <span>Previous Student</span>
+                      <span>Previous</span>
                     </button>
 
                     <button
@@ -544,13 +644,7 @@ export const ExternalPortalPage: React.FC<ExternalPortalPageProps> = ({
                       className="btn btn-secondary"
                       disabled={safeStudentIdx >= assignedStudents.length - 1}
                       onClick={() => {
-                        if (!isSubmitted) {
-                          saveMemberDraftScores(
-                            activeAssignment.id,
-                            resolvedMemberEmail,
-                            draftScores[activeAssignment.id] || {},
-                          );
-                        }
+                        saveDraft();
                         setSelectedStudentIdx(
                           Math.min(assignedStudents.length - 1, safeStudentIdx + 1),
                         );
@@ -562,7 +656,17 @@ export const ExternalPortalPage: React.FC<ExternalPortalPageProps> = ({
                     </button>
                   </div>
 
-                  {!isSubmitted ? (
+                  {isEditing ? (
+                    <div className="student-submit-buttons">
+                      <button type="button" className="btn btn-secondary" onClick={handleCancelEdit}>
+                        Cancel
+                      </button>
+                      <button type="button" className="btn btn-primary" onClick={() => setIsConfirmOpen(true)}>
+                        <Save size={14} />
+                        <span>Save Changes</span>
+                      </button>
+                    </div>
+                  ) : !mySubmission ? (
                     <div className="student-submit-buttons">
                       <button
                         type="button"
@@ -578,170 +682,145 @@ export const ExternalPortalPage: React.FC<ExternalPortalPageProps> = ({
                         onClick={handleSubmitAll}
                       >
                         <Send size={14} />
-                        <span>Submit Final Evaluation</span>
+                        <span>Submit Evaluation</span>
                       </button>
                     </div>
                   ) : (
-                    <div className="portal-submitted-note">
-                      <Lock size={14} />
-                      <span>
-                        Submitted {new Date(mySubmission!.submittedAt).toLocaleString()}
+                    <div className="student-submit-buttons">
+                      <span className="portal-submitted-note">
+                        {mySubmission.updatedAt ? 'Updated' : 'Submitted'}{' '}
+                        {new Date(mySubmission.updatedAt || mySubmission.submittedAt).toLocaleString()}
                       </span>
+                      <button type="button" className="btn btn-secondary" onClick={handleStartEdit}>
+                        <Pencil size={14} />
+                        <span>Edit Grade</span>
+                      </button>
                     </div>
                   )}
                 </div>
               </section>
             )}
           </div>
+
+          <Modal
+            isOpen={isConfirmOpen && isEditing}
+            onClose={() => setIsConfirmOpen(false)}
+            title="Save revised grades?"
+            subtitle="Save your updated scores and feedback for this team."
+          >
+            <div className="modal-actions">
+              <button type="button" className="btn btn-secondary" onClick={() => setIsConfirmOpen(false)}>
+                Keep Editing
+              </button>
+              <button type="button" className="btn btn-primary" onClick={handleSubmitAll}>
+                Confirm Save
+              </button>
+            </div>
+          </Modal>
         </main>
       );
     }
   }
 
-  // Unified Member Portal Home
-  const pendingCount = memberAssignments.filter(
-    (a) =>
-      !state.submissions.some(
-        (s) =>
-          s.assignmentId === a.id &&
-          s.memberEmail.toLowerCase() === resolvedMemberEmail.toLowerCase(),
-      ),
-  ).length;
-  const completedCount = memberAssignments.length - pendingCount;
+  const submittedAssignments = new Set(state.submissions
+    .filter(({ memberEmail }) => memberEmail.toLowerCase() === resolvedMemberEmail.toLowerCase())
+    .map(({ assignmentId }) => assignmentId));
+  const orderedAssignments = [...memberAssignments].sort((a, b) =>
+    Number(submittedAssignments.has(a.id)) - Number(submittedAssignments.has(b.id)),
+  );
 
   return (
     <main className="portal-main">
-      <div className="portal-identity-strip">
-        <div className="portal-identity-left">
-          <div className="portal-avatar-lg">
-            {resolvedMemberName.replace(/^Dr\.\s*/i, '').charAt(0)}
-          </div>
-          <div>
-            <h1 className="page-title">{resolvedMemberName}</h1>
-            <div className="portal-member-meta">
-              <span>
-                <Mail size={13} /> {resolvedMemberEmail}
-              </span>
-              {memberCommittees.length > 0 && (
-                <>
-                  <span>•</span>
-                  <span>
-                    <Users size={13} /> {memberCommittees.map((c) => c.name).join(', ')}
-                  </span>
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-
-        <div className="portal-summary-counts">
-          <div className="compact-metric">
-            <span className="metric-num">{pendingCount}</span>
-            <span className="metric-lbl">Pending</span>
-          </div>
-          <div className="compact-metric">
-            <span className="metric-num">{completedCount}</span>
-            <span className="metric-lbl">Completed</span>
-          </div>
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">Assigned Teams</h1>
+          <p className="page-description">
+            {[resolvedMemberName, memberCommittees.map(({ name }) => name).join(', ')].filter(Boolean).join(' · ')}
+          </p>
         </div>
       </div>
 
       {memberAssignments.length === 0 ? (
         <div className="empty-state">
           <FileText size={32} />
-          <h3>No evaluations assigned yet</h3>
-          <p>Assigned evaluations for your committee will appear here.</p>
+          <h2>No teams assigned yet</h2>
         </div>
       ) : (
-        <section className="structured-panel">
-          <div className="structured-panel-header">
-            <div>
-              <h2 className="panel-title">Assigned Evaluations</h2>
-              <p className="panel-subtitle">
-                Independent evaluations assigned to your committee identity.
-              </p>
-            </div>
-          </div>
+        <ul className="structured-list" role="list">
+          {orderedAssignments.map((assign) => {
+            const team = state.teams.find((t) => t.id === assign.teamId);
+            const evaluation = state.evaluations.find(
+              (e) => e.id === assign.evaluationId,
+            );
+            if (!team || !evaluation) return null;
 
-          <div className="structured-list">
-            {memberAssignments.map((assign) => {
-              const team = state.teams.find((t) => t.id === assign.teamId);
-              const evaluation = state.evaluations.find(
-                (e) => e.id === assign.evaluationId,
-              );
-              if (!team || !evaluation) return null;
+            const sub = state.submissions.find(
+              (s) =>
+                s.assignmentId === assign.id &&
+                s.memberEmail.toLowerCase() === resolvedMemberEmail.toLowerCase(),
+            );
+            const assignedCriteria = evaluation.criteria.filter((c) =>
+              assign.criterionIds.includes(c.id),
+            );
+            const draftCount = assign.studentIds.filter((stuId) =>
+              assignedCriteria.every((crit) => {
+                const raw = draftScores[assign.id]?.[stuId]?.[crit.id];
+                return raw !== undefined && raw.trim() !== '';
+              }),
+            ).length;
 
-              const sub = state.submissions.find(
-                (s) =>
-                  s.assignmentId === assign.id &&
-                  s.memberEmail.toLowerCase() === resolvedMemberEmail.toLowerCase(),
-              );
-              const assignedCriteria = evaluation.criteria.filter((c) =>
-                assign.criterionIds.includes(c.id),
-              );
-              const draftCount = assign.studentIds.filter((stuId) =>
-                assignedCriteria.every((crit) => {
-                  const raw = draftScores[assign.id]?.[stuId]?.[crit.id];
-                  return raw !== undefined && raw.trim() !== '';
-                }),
-              ).length;
-
-              return (
-                <div key={assign.id} className="structured-list-row">
-                  <div className="row-main">
-                    <div className="row-title-line">
-                      <strong>{team.name}</strong>
-                      <span>—</span>
-                      <span>{evaluation.name}</span>
-                      <Badge variant="neutral">{assign.committeeName}</Badge>
-                    </div>
-                    <div className="row-sub-line">
-                      <span>{assign.studentIds.length} students</span>
-                      <span>•</span>
-                      <span>{assignedCriteria.map((c) => c.name).join(', ')}</span>
-                      {assign.deadline && (
-                        <>
-                          <span>•</span>
-                          <span>Due {assign.deadline}</span>
-                        </>
-                      )}
-                    </div>
+            return (
+              <li key={assign.id} className="structured-list-row">
+                <div className="row-main">
+                  <div className="row-title-line">
+                    <strong>{team.name}</strong>
+                    <span className="text-muted">{evaluation.name}</span>
                   </div>
-
-                  <div className="row-actions">
-                    {sub ? (
-                      <Badge variant="success">Completed</Badge>
-                    ) : (
-                      <Badge variant="warning">
-                        {draftCount > 0
-                          ? `${draftCount}/${assign.studentIds.length} Drafted`
-                          : 'Pending'}
-                      </Badge>
+                  <div className="row-sub-line">
+                    <span>{assign.committeeName}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{assign.studentIds.length} students</span>
+                    <span>•</span>
+                    <span>{assignedCriteria.map((c) => c.name).join(', ')}</span>
+                    {assign.deadline && (
+                      <>
+                        <span>•</span>
+                        <span>Due {assign.deadline}</span>
+                      </>
                     )}
-                    <button
-                      type="button"
-                      className={`btn btn-sm ${sub ? 'btn-secondary' : 'btn-primary'}`}
-                      onClick={() => {
-                        setActiveAssignmentId(assign.id);
-                        setSelectedStudentIdx(0);
-                        setFeedbackMsg(null);
-                      }}
-                    >
-                      <span>
-                        {sub
-                          ? 'View'
-                          : draftCount > 0
-                            ? 'Continue'
-                            : 'Start Evaluation'}
-                      </span>
-                      <ArrowRight size={13} />
-                    </button>
                   </div>
                 </div>
-              );
-            })}
-          </div>
-        </section>
+
+                <div className="row-actions portal-assignment-actions">
+                  <Badge>
+                    {assign.status === 'approved' ? 'Approved'
+                      : sub && assign.status === 'ready_for_approval' ? (assign.approvalHistory.length ? 'Awaiting Review' : 'Awaiting Approval')
+                        : sub ? 'Submitted'
+                          : draftCount > 0 ? draftCount + '/' + assign.studentIds.length + ' drafted' : 'Pending'}
+                  </Badge>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${sub ? 'btn-secondary' : 'btn-primary'}`}
+                    onClick={() => {
+                      setActiveAssignmentId(assign.id);
+                      setSelectedStudentIdx(0);
+                      setFeedbackMsg(null);
+                    }}
+                  >
+                    <span>
+                      {sub
+                        ? 'View Evaluation'
+                        : draftCount > 0
+                          ? 'Continue'
+                          : 'Start Evaluation'}
+                    </span>
+                    <ArrowRight size={13} />
+                  </button>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
       )}
     </main>
   );

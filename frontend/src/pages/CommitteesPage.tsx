@@ -3,11 +3,22 @@ import { Committee } from '../types';
 import { useEvaluationStore } from '../context/EvaluationContext';
 import { Modal } from '../components/common/Modal';
 import { Badge } from '../components/common/Badge';
+import { CommitteeInvitations } from '../components/evaluation/CommitteeInvitations';
+import {
+  findAssignmentOverlap,
+  formatScoreDisplay,
+  getAssignmentProgress,
+  hasCommitteeAssignmentWork,
+  resolveCriterionOwner,
+} from '../utils/committeeCalculations';
 import {
   PlusCircle,
   Pencil,
   Trash2,
-  Mail,
+  ArrowLeft,
+  ArrowRight,
+  Users,
+  Search,
   AlertCircle,
   CheckCircle2,
 } from 'lucide-react';
@@ -18,24 +29,75 @@ interface MemberDraft {
   email: string;
 }
 
-export const CommitteesPage: React.FC = () => {
-  const { state, createCommittee, updateCommittee } = useEvaluationStore();
+interface CommitteesPageProps {
+  committeeId: string;
+  onOpenInvitationEmail: (recipient: string, emailId?: string) => void;
+}
 
-  const [selectedCommitteeId, setSelectedCommitteeId] = useState<string>(
-    state.committees[0]?.id || '',
-  );
-  const [isModalOpen, setIsModalOpen] = useState(false);
-  const [editingCommittee, setEditingCommittee] = useState<Committee | null>(null);
+export const CommitteesPage: React.FC<CommitteesPageProps> = ({ committeeId, onOpenInvitationEmail }) => {
+  const { state, saveCommittee } = useEvaluationStore();
+
+  const [editing, setEditing] = useState<'members' | 'teams' | null>(null);
   const [committeeName, setCommitteeName] = useState('');
   const [memberDrafts, setMemberDrafts] = useState<MemberDraft[]>([
     { name: '', email: '' },
   ]);
   const [formError, setFormError] = useState<string | null>(null);
+  const [evaluationId, setEvaluationId] = useState('');
+  const [teamSearch, setTeamSearch] = useState('');
+  const [originalTeamIds, setOriginalTeamIds] = useState<string[]>([]);
+  const [selectedTeams, setSelectedTeams] = useState<Record<string, string[] | null>>({});
+  const [criterionIds, setCriterionIds] = useState<string[]>([]);
+  const [deadline, setDeadline] = useState('');
 
-  const selectedCommittee =
-    state.committees.find((c) => c.id === selectedCommitteeId) ||
-    state.committees[0] ||
-    null;
+  const selectedCommittee = state.committees.find(({ id }) => id === committeeId);
+
+  const externalCriteria = (id: string) =>
+    (state.evaluations.find((evaluation) => evaluation.id === id)?.criteria || []).filter(
+      (criterion) => resolveCriterionOwner(criterion, state.criterionOwners) === 'external_committee',
+    );
+  const eligibleEvaluations = state.evaluations.filter((evaluation) => externalCriteria(evaluation.id).length);
+  const assignedTeams = state.assignments.filter(
+    (assignment) => assignment.committeeId === selectedCommittee?.id,
+  );
+  const currentAssignments = state.assignments.filter(
+    (assignment) => assignment.committeeId === selectedCommittee?.id && assignment.evaluationId === evaluationId,
+  );
+  const existingTeamIds = new Set(currentAssignments.map((assignment) => assignment.teamId));
+  const lockedTeamIds = new Set(currentAssignments
+    .filter((assignment) => hasCommitteeAssignmentWork(assignment, state))
+    .map((assignment) => assignment.teamId));
+  const search = teamSearch.trim().toLowerCase();
+  const teamOptions = (editing === 'teams' && evaluationId ? state.teams : []).map((team) => ({
+    team,
+    students: team.students.filter(
+      (student) => !findAssignmentOverlap(state.assignments, evaluationId, [student.id], criterionIds),
+    ),
+  }));
+  const visibleTeams = teamOptions.filter(({ team }) =>
+    [team.name, team.projectTitle].some((value) => value?.toLowerCase().includes(search)),
+  );
+  const canSelectTeam = ({ team, students }: typeof teamOptions[number]) =>
+    existingTeamIds.has(team.id) || (criterionIds.length > 0 && students.length > 0);
+
+  const selectEvaluation = (id: string, committeeId?: string) => {
+    setEvaluationId(id);
+    setCriterionIds(externalCriteria(id).map((criterion) => criterion.id));
+    const teamIds = state.assignments
+      .filter((assignment) => assignment.committeeId === committeeId && assignment.evaluationId === id)
+      .map((assignment) => assignment.teamId);
+    setOriginalTeamIds(teamIds);
+    setSelectedTeams(Object.fromEntries(teamIds.map((teamId) => [teamId, null])));
+    setTeamSearch('');
+  };
+  const toggleTeam = (teamId: string, checked: boolean) => {
+    setSelectedTeams((previous) => {
+      const next = { ...previous };
+      if (checked) next[teamId] = null;
+      else delete next[teamId];
+      return next;
+    });
+  };
 
   const knownIdentities = useMemo(() => {
     const map = new Map<string, { name: string; email: string }>();
@@ -46,23 +108,26 @@ export const CommitteesPage: React.FC = () => {
     });
     return Array.from(map.values());
   }, [state.committees]);
+  const reusableMembers = knownIdentities.filter(({ email }) =>
+    !memberDrafts.some((member) => member.email.trim().toLowerCase() === email.toLowerCase()),
+  );
 
-  const openCreateModal = () => {
-    setEditingCommittee(null);
-    setCommitteeName('');
-    setMemberDrafts([{ name: '', email: '' }]);
+  const editMembers = (committee?: Committee) => {
+    setCommitteeName(committee?.name ?? '');
+    setMemberDrafts(committee?.members.map(({ id, name, email }) => ({ id, name, email })) ??
+      [{ name: '', email: '' }]);
     setFormError(null);
-    setIsModalOpen(true);
+    setEditing('members');
   };
 
-  const openEditModal = (committee: Committee) => {
-    setEditingCommittee(committee);
-    setCommitteeName(committee.name);
-    setMemberDrafts(
-      committee.members.map((m) => ({ id: m.id, name: m.name, email: m.email })),
-    );
+  const editAssignments = (committee: Committee) => {
+    const firstAssigned = state.assignments.find((assignment) => assignment.committeeId === committee.id);
+    const firstEvaluation = eligibleEvaluations.find(({ id }) => id === firstAssigned?.evaluationId)
+      ?? eligibleEvaluations[0];
+    selectEvaluation(firstEvaluation?.id ?? '', committee.id);
+    setDeadline(new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10));
     setFormError(null);
-    setIsModalOpen(true);
+    setEditing('teams');
   };
 
   const handleAddMemberRow = () => {
@@ -70,13 +135,6 @@ export const CommitteesPage: React.FC = () => {
   };
 
   const handleReuseIdentity = (identity: { name: string; email: string }) => {
-    const exists = memberDrafts.some(
-      (m) => m.email.trim().toLowerCase() === identity.email.toLowerCase(),
-    );
-    if (exists) {
-      setFormError(`"${identity.email}" is already in this committee list.`);
-      return;
-    }
     setFormError(null);
     setMemberDrafts((prev) => {
       const emptyIdx = prev.findIndex((m) => !m.name.trim() && !m.email.trim());
@@ -107,16 +165,30 @@ export const CommitteesPage: React.FC = () => {
 
   const handleSaveCommittee = (e: React.FormEvent) => {
     e.preventDefault();
+    if (editing === 'teams' && !selectedCommittee) return;
+    const committee = editing === 'teams' ? selectedCommittee : undefined;
     setFormError(null);
     try {
-      if (editingCommittee) {
-        const updated = updateCommittee(editingCommittee.id, committeeName, memberDrafts);
-        setSelectedCommitteeId(updated.id);
-      } else {
-        const created = createCommittee(committeeName, memberDrafts);
-        setSelectedCommitteeId(created.id);
-      }
-      setIsModalOpen(false);
+      const saved = saveCommittee(
+        committee?.name ?? committeeName,
+        committee?.members ?? memberDrafts,
+        editing === 'teams' && evaluationId ? {
+          evaluationId,
+          criterionIds,
+          deadline,
+          removedTeamIds: originalTeamIds.filter((id) => !Object.hasOwn(selectedTeams, id)),
+          teams: teamOptions.filter(({ team }) => Object.hasOwn(selectedTeams, team.id))
+            .map(({ team, students }) => ({
+              teamId: team.id,
+              studentIds: students
+                .filter((student) => selectedTeams[team.id]?.includes(student.id) ?? true)
+                .map((student) => student.id),
+            })),
+        } : undefined,
+        selectedCommittee?.id,
+      );
+      if (!selectedCommittee) window.location.hash = 'committees/' + encodeURIComponent(saved.id);
+      setEditing(null);
     } catch (err: unknown) {
       setFormError(err instanceof Error ? err.message : 'Failed to save committee');
     }
@@ -124,224 +196,346 @@ export const CommitteesPage: React.FC = () => {
 
   return (
     <div className="page-container">
+      {selectedCommittee && (
+        <a className="back-link-btn mb-3" href="#committees">
+          <ArrowLeft size={15} aria-hidden="true" /> All committees
+        </a>
+      )}
       <div className="page-header">
         <div>
-          <h1 className="page-title">Committees</h1>
-          <p className="page-description">
-            Create external evaluation committees and manage their individual members.
-          </p>
+          <h1 className="page-title">{selectedCommittee?.name ?? 'Committees'}</h1>
+          {!selectedCommittee && (
+            <p className="page-description">Manage committee members and team assignments.</p>
+          )}
         </div>
-
-        <div className="page-header-actions">
-          <button type="button" className="btn btn-primary" onClick={openCreateModal}>
-            <PlusCircle size={15} />
-            <span>New Committee</span>
+        {!selectedCommittee && (
+          <button type="button" className="btn btn-primary" onClick={() => editMembers()}>
+            <PlusCircle size={15} aria-hidden="true" /> New Committee
           </button>
-        </div>
-      </div>
-
-      <div className="assignments-master-detail">
-        {/* Left: Committee List */}
-        <section className="structured-panel">
-          <div className="structured-panel-header">
-            <h2 className="panel-title">Committees ({state.committees.length})</h2>
-          </div>
-
-          <div className="structured-list">
-            {state.committees.map((committee) => {
-              const isSelected = selectedCommittee?.id === committee.id;
-              return (
-                <button
-                  key={committee.id}
-                  type="button"
-                  className={`structured-list-btn ${isSelected ? 'selected' : ''}`}
-                  onClick={() => setSelectedCommitteeId(committee.id)}
-                >
-                  <div className="row-main">
-                    <div className="row-title-line">
-                      <strong>{committee.name}</strong>
-                    </div>
-                    <div className="row-sub-line">
-                      <span>{committee.members.length} members</span>
-                    </div>
-                  </div>
-                  <Badge variant="neutral">{committee.members.length}</Badge>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-
-        {/* Right: Selected Committee Details & Members */}
-        {selectedCommittee && (
-          <section className="structured-panel">
-            <div className="structured-panel-header">
-              <div>
-                <h2 className="panel-title">{selectedCommittee.name}</h2>
-                <p className="panel-subtitle">
-                  {selectedCommittee.members.length} committee member(s) • Created by{' '}
-                  {selectedCommittee.createdBy}
-                </p>
-              </div>
-
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => openEditModal(selectedCommittee)}
-              >
-                <Pencil size={13} />
-                <span>Edit &amp; Manage Members</span>
-              </button>
-            </div>
-
-            <div className="table-responsive">
-              <table className="mini-progress-table">
-                <thead>
-                  <tr>
-                    <th>#</th>
-                    <th>Member Name</th>
-                    <th>Email Address</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {selectedCommittee.members.map((member, idx) => (
-                    <tr key={member.id}>
-                      <td className="text-muted">{idx + 1}</td>
-                      <td>
-                        <div className="student-name-wrap">
-                          <span className="student-avatar-letter">
-                            {member.name.replace(/^Dr\.\s*/i, '').charAt(0)}
-                          </span>
-                          <strong>{member.name}</strong>
-                        </div>
-                      </td>
-                      <td>
-                        <span className="member-email">
-                          <Mail size={12} /> {member.email}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
         )}
       </div>
 
-      {/* Create / Edit Committee Modal */}
+      {selectedCommittee ? (
+        <div className="workspace-stack">
+          <section className="workspace-section" aria-labelledby="committee-members-heading">
+            <div className="structured-panel-header">
+              <h2 className="panel-title" id="committee-members-heading">Members</h2>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => editMembers(selectedCommittee)}>
+                <Pencil size={13} aria-hidden="true" /> Edit Committee
+              </button>
+            </div>
+            <ul className="structured-list">
+              {selectedCommittee.members.map((member) => (
+                <li key={member.id} className="structured-list-row">
+                  <strong>{member.name}</strong>
+                  <span className="member-email">{member.email}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+
+          <section className="workspace-section" aria-labelledby="committee-teams-heading">
+            <div className="structured-panel-header">
+              <h2 className="panel-title" id="committee-teams-heading">Assigned teams</h2>
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => editAssignments(selectedCommittee)}>
+                <Users size={14} aria-hidden="true" /> {assignedTeams.length ? 'Manage Team Assignments' : 'Assign Teams'}
+              </button>
+            </div>
+            {assignedTeams.length === 0 ? <p className="compact-empty">No teams assigned.</p> : (
+              <ul className="structured-list">
+                {assignedTeams.map((assignment) => {
+                  const team = state.teams.find(({ id }) => id === assignment.teamId);
+                  const evaluation = state.evaluations.find(({ id }) => id === assignment.evaluationId);
+                  const progress = getAssignmentProgress(assignment, state.submissions);
+                  const pending = assignment.assignedMembers.filter((member) =>
+                    !progress.submissionsByMemberEmail[member.email.toLowerCase()],
+                  ).map(({ name }) => name);
+                  return (
+                    <li key={assignment.id} className="structured-list-row">
+                      <div className="row-main">
+                        <div className="row-title-line">
+                          <strong>{team?.name ?? assignment.teamId}</strong>
+                          {assignment.status === 'approved' ? <Badge>Approved</Badge>
+                            : assignment.status === 'ready_for_approval' &&
+                              <Badge>{assignment.approvalHistory.length ? 'Needs Review' : 'Awaiting Approval'}</Badge>}
+                        </div>
+                        <p className="row-sub-line">
+                          {evaluation?.name ?? assignment.evaluationId} · {assignment.studentIds.length} students · {progress.submittedCount}/{progress.requiredCount} members submitted
+                        </p>
+                        {pending.length > 0 && <p className="tiny-hint">Waiting for {pending.join(', ')}</p>}
+                      </div>
+                      <CommitteeInvitations assignment={assignment} onOpenEmail={onOpenInvitationEmail} />
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+        </div>
+      ) : state.committees.length ? (
+        <ul className="structured-list" aria-label="Committees">
+          {state.committees.map((committee) => {
+            const teams = new Set(state.assignments.filter(({ committeeId }) => committeeId === committee.id).map(({ teamId }) => teamId));
+            return (
+              <li key={committee.id} className="structured-list-row">
+                <div className="row-main">
+                  <a className="catalog-open" href={'#committees/' + encodeURIComponent(committee.id)}>
+                    {committee.name} <ArrowRight size={14} aria-hidden="true" />
+                  </a>
+                  <p className="catalog-meta">{committee.members.length} members · {teams.size} teams</p>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      ) : <p className="compact-empty">No committees yet.</p>}
+
       <Modal
-        isOpen={isModalOpen}
-        onClose={() => setIsModalOpen(false)}
-        title={editingCommittee ? `Edit ${editingCommittee.name}` : 'Create Committee'}
-        subtitle="Add committee name and members (name and email address)"
-        maxWidth="620px"
+        isOpen={editing !== null}
+        onClose={() => setEditing(null)}
+        title={editing === 'teams' ? 'Manage Team Assignments' : selectedCommittee ? 'Edit Committee' : 'New Committee'}
+        maxWidth="780px"
       >
         <form onSubmit={handleSaveCommittee} className="eval-form">
           {formError && (
-            <div className="form-error-alert">
+            <div className="form-error-alert" role="alert">
               <AlertCircle size={16} />
               <span>{formError}</span>
             </div>
           )}
 
-          <div className="form-group">
-            <label className="form-label" htmlFor="committee-name">
-              Committee Name <span className="req">*</span>
-            </label>
-            <input
-              id="committee-name"
-              type="text"
-              className="form-input"
-              placeholder="e.g. Committee 3"
-              value={committeeName}
-              onChange={(e) => setCommitteeName(e.target.value)}
-              autoFocus
-            />
-          </div>
-
-          {knownIdentities.length > 0 && (
-            <div className="form-group">
-              <span className="form-label">Reuse Existing Member</span>
-              <div className="reuse-chips-wrap">
-                {knownIdentities.map((idItem) => (
-                  <button
-                    key={idItem.email}
-                    type="button"
-                    className="preset-pill"
-                    onClick={() => handleReuseIdentity(idItem)}
-                    title={idItem.email}
-                  >
-                    + {idItem.name}
-                  </button>
-                ))}
+          {editing === 'members' && (
+            <>
+              <div className="form-group">
+                <label className="form-label" htmlFor="committee-name">
+                  Committee Name <span className="req">*</span>
+                </label>
+                <input
+                  id="committee-name"
+                  type="text"
+                  className="form-input"
+                  placeholder="e.g. Committee 3"
+                  value={committeeName}
+                  onChange={(e) => setCommitteeName(e.target.value)}
+                  data-dialog-initial-focus
+                />
               </div>
-            </div>
-          )}
 
-          <div className="criteria-section">
-            <div className="criteria-header">
-              <div>
-                <span className="criteria-title">Members ({memberDrafts.length})</span>
-                <span className="criteria-subtitle">
-                  Each member receives their own invitation email when assigned
-                </span>
-              </div>
-              <button
-                type="button"
-                className="add-criterion-btn"
-                onClick={handleAddMemberRow}
-              >
-                <PlusCircle size={14} />
-                <span>Add Member</span>
-              </button>
-            </div>
+              {reusableMembers.length > 0 && (
+                <label className="form-group">
+                  <span className="form-label">Reuse Existing Member</span>
+                  <select className="form-input" value="" onChange={(event) => {
+                    const member = reusableMembers.find(({ email }) => email === event.target.value);
+                    if (member) handleReuseIdentity(member);
+                  }}>
+                    <option value="">Choose a member</option>
+                    {reusableMembers.map(({ email, name }) => (
+                      <option key={email} value={email}>{name} ({email})</option>
+                    ))}
+                  </select>
+                </label>
+              )}
 
-            <div className="criteria-list">
-              {memberDrafts.map((member, idx) => (
-                <div key={idx} className="criterion-row">
-                  <span className="crit-num">#{idx + 1}</span>
-                  <input
-                    type="text"
-                    className="form-input"
-                    style={{ flex: 1 }}
-                    placeholder="Member Name (e.g. Dr. Walid)"
-                    value={member.name}
-                    onChange={(e) => handleMemberChange(idx, 'name', e.target.value)}
-                  />
-                  <input
-                    type="email"
-                    className="form-input"
-                    style={{ flex: 1.3 }}
-                    placeholder="Email (e.g. walid@external.edu)"
-                    value={member.email}
-                    onChange={(e) => handleMemberChange(idx, 'email', e.target.value)}
-                  />
+              <div className="criteria-section">
+                <div className="criteria-header">
+                  <div>
+                    <span className="criteria-title">Members ({memberDrafts.length})</span>
+                    <span className="criteria-subtitle">
+                      Each member receives their own invitation email when assigned
+                    </span>
+                  </div>
                   <button
                     type="button"
-                    className="crit-remove-btn"
-                    onClick={() => handleRemoveMemberRow(idx)}
-                    disabled={memberDrafts.length <= 1}
-                    title="Remove member"
+                    className="add-criterion-btn"
+                    onClick={handleAddMemberRow}
                   >
-                    <Trash2 size={16} />
+                    <PlusCircle size={14} />
+                    <span>Add Member</span>
                   </button>
                 </div>
-              ))}
+
+                <div className="criteria-list">
+                  {memberDrafts.map((member, idx) => (
+                    <div key={member.id || idx} className="committee-member-fields">
+                      <label className="form-group">
+                        <span className="form-label">Name</span>
+                        <input type="text" className="form-input" value={member.name}
+                          onChange={(event) => handleMemberChange(idx, 'name', event.target.value)} />
+                      </label>
+                      <label className="form-group">
+                        <span className="form-label">Email</span>
+                        <input type="email" className="form-input" value={member.email}
+                          onChange={(event) => handleMemberChange(idx, 'email', event.target.value)} />
+                      </label>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-icon-only"
+                        onClick={() => handleRemoveMemberRow(idx)}
+                        disabled={memberDrafts.length <= 1}
+                        aria-label={`Remove ${member.name || 'member ' + (idx + 1)}`}
+                      >
+                        <Trash2 size={15} aria-hidden="true" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
+
+          {editing === 'teams' && (
+            <div className="criteria-section">
+              <div className="criteria-header">
+                <span className="criteria-title">Team Assignments</span>
+                <span className="selection-count" aria-live="polite">
+                  {Object.keys(selectedTeams).length} selected
+                </span>
+              </div>
+              {eligibleEvaluations.length === 0 ? (
+                <p className="text-muted">Add external committee criteria to an evaluation to assign teams.</p>
+              ) : (
+                <>
+                  <div className="form-row-2">
+                    <div className="form-group">
+                      <label className="form-label" htmlFor="committee-evaluation">Evaluation</label>
+                      <select
+                        id="committee-evaluation"
+                        className="form-input"
+                      data-dialog-initial-focus
+                        value={evaluationId}
+                        onChange={(event) => selectEvaluation(event.target.value, selectedCommittee?.id)}
+                      >
+                        {eligibleEvaluations.map((evaluation) => (
+                          <option key={evaluation.id} value={evaluation.id}>{evaluation.name}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label" htmlFor="committee-deadline">Deadline for new teams (optional)</label>
+                      <input
+                        id="committee-deadline"
+                        type="date"
+                        className="form-input"
+                        value={deadline}
+                        onChange={(event) => setDeadline(event.target.value)}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="form-group">
+                    <span className="form-label" id="committee-criteria-label">
+                      External criteria for new teams
+                    </span>
+                    <div className="check-list-box" role="group" aria-labelledby="committee-criteria-label">
+                      {externalCriteria(evaluationId).map((criterion) => (
+                        <label key={criterion.id} className="check-item-row">
+                          <input
+                            type="checkbox"
+                            checked={criterionIds.includes(criterion.id)}
+                            onChange={(event) => setCriterionIds(event.target.checked
+                              ? [...criterionIds, criterion.id]
+                              : criterionIds.filter((id) => id !== criterion.id))}
+                          />
+                          <span className="check-item-name">{criterion.name}</span>
+                          <span className="tiny-hint">{formatScoreDisplay(criterion.maxScore)} pts</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="form-group">
+                    <div className="label-row-between">
+                      <label className="form-label" htmlFor="committee-team-search">Search teams</label>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        disabled={!visibleTeams.some(canSelectTeam)}
+                        onClick={() => setSelectedTeams((previous) => ({
+                          ...Object.fromEntries(visibleTeams.filter(canSelectTeam).map(({ team }) => [team.id, null])),
+                          ...previous,
+                        }))}
+                      >
+                        {search ? 'Select All Results' : 'Select All'}
+                      </button>
+                    </div>
+                    <div className="field-with-icon">
+                      <Search size={16} aria-hidden="true" />
+                      <input
+                        id="committee-team-search"
+                        type="search"
+                        className="form-input"
+                        placeholder="Team name or project"
+                        value={teamSearch}
+                        onChange={(event) => setTeamSearch(event.target.value)}
+                      />
+                    </div>
+                    <div className="check-list-box team-choice-list" role="group" aria-label="Teams">
+                      {visibleTeams.length === 0 && <p className="text-muted">No matching teams.</p>}
+                      {visibleTeams.map((option) => {
+                        const { team, students } = option;
+                        const isAssigned = existingTeamIds.has(team.id);
+                        const isLocked = lockedTeamIds.has(team.id);
+                        const checked = Object.hasOwn(selectedTeams, team.id);
+                        const selectedStudentIds = selectedTeams[team.id] ?? students.map((student) => student.id);
+                        return (
+                          <div key={team.id} className="team-choice">
+                            <label className="check-item-row">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                disabled={isLocked || (!checked && !canSelectTeam(option))}
+                                onChange={(event) => toggleTeam(team.id, event.target.checked)}
+                              />
+                              <span className="check-item-name">
+                                {team.name}
+                                {team.projectTitle && <span className="tiny-hint">{team.projectTitle}</span>}
+                              </span>
+                              {isLocked && <Badge variant="neutral">Evaluation work saved</Badge>}
+                              {!isAssigned && students.length === 0 && (
+                                <Badge variant="neutral">No eligible students</Badge>
+                              )}
+                            </label>
+                            {checked && !isAssigned && (
+                              <details>
+                                <summary>Students in {team.name} ({students.filter((student) => selectedStudentIds.includes(student.id)).length} selected)</summary>
+                                {students.map((student) => (
+                                  <label key={student.id} className="check-item-row">
+                                    <input
+                                      type="checkbox"
+                                      checked={selectedStudentIds.includes(student.id)}
+                                      onChange={(event) => setSelectedTeams((previous) => ({
+                                        ...previous,
+                                        [team.id]: event.target.checked
+                                          ? [...selectedStudentIds, student.id]
+                                          : selectedStudentIds.filter((id) => id !== student.id),
+                                      }))}
+                                    />
+                                    <span className="check-item-name">{student.name}</span>
+                                  </label>
+                                ))}
+                              </details>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
-          </div>
+          )}
 
           <div className="modal-actions">
             <button
               type="button"
               className="btn btn-secondary"
-              onClick={() => setIsModalOpen(false)}
+              onClick={() => setEditing(null)}
             >
               Cancel
             </button>
-            <button type="submit" className="btn btn-primary">
+            <button type="submit" className="btn btn-primary" disabled={editing === 'teams' && !evaluationId}>
               <CheckCircle2 size={15} />
-              <span>{editingCommittee ? 'Save Committee' : 'Create Committee'}</span>
+              <span>{editing === 'teams' ? 'Save Assignments' : selectedCommittee ? 'Save Committee' : 'Create Committee'}</span>
             </button>
           </div>
         </form>

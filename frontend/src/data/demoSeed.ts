@@ -1,4 +1,8 @@
-import { DemoStoreState } from '../types';
+import type { DemoStoreState, MaterialRequest, ProjectMaterialItem } from '../types';
+
+function sampleFile(item: ProjectMaterialItem, name: string, demoText: string): ProjectMaterialItem {
+  return { ...item, file: { name, type: 'text/plain', size: new TextEncoder().encode(demoText).length, demoText } };
+}
 
 export function createInitialDemoState(): DemoStoreState {
   const now = new Date();
@@ -8,6 +12,25 @@ export function createInitialDemoState(): DemoStoreState {
     .toISOString()
     .slice(0, 10);
   const expiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString();
+
+  const report = { id: 'file-1', label: 'Project report', extensions: ['.txt'] };
+  const notes = { id: 'file-1', label: 'Demo notes', extensions: ['.txt'] };
+  const reportRequest: MaterialRequest = {
+    id: 'request-demo-report',
+    title: report.label,
+    instructions: 'Summarize the project, the implementation, and how your team tested it.',
+    deadline: isoDeadline,
+    teamIds: ['team-alpha', 'team-beta', 'team-gamma'],
+    items: [report],
+  };
+  const notesRequest: MaterialRequest = {
+    id: 'request-demo-notes',
+    title: notes.label,
+    instructions: 'List the steps a reviewer needs to run your project demo.',
+    deadline: isoDeadline,
+    teamIds: ['team-alpha', 'team-beta'],
+    items: [notes],
+  };
 
   return {
     teams: [
@@ -53,6 +76,7 @@ export function createInitialDemoState(): DemoStoreState {
       {
         id: 'eval-1',
         name: 'Project Evaluation',
+        completedAt: isoEarlier,
         period: 'Term 1',
         createdBy: 'Dr. Hazem El-Bakry',
         maxTotalScore: 100,
@@ -90,6 +114,7 @@ export function createInitialDemoState(): DemoStoreState {
       {
         id: 'eval-2',
         name: 'Graduation Project Evaluation',
+        completedAt: isoEarlier,
         period: 'Yearly',
         createdBy: 'Dr. Hazem El-Bakry',
         maxTotalScore: 100,
@@ -171,6 +196,7 @@ export function createInitialDemoState(): DemoStoreState {
         ],
       },
     ],
+    combinedEvaluations: [],
     officialScores: {
       // Preserved existing scores for Team Alpha on Eval 1 & Eval 2
       'stu-2023001': {
@@ -252,70 +278,56 @@ export function createInitialDemoState(): DemoStoreState {
         ],
       },
     ],
+    materialRequests: [reportRequest, notesRequest],
     materials: [
       {
         id: 'mat-team-alpha',
+        requestId: reportRequest.id,
         teamId: 'team-alpha',
-        evaluationId: '*',
         status: 'approved',
-        submittedBy: 'Ahmed Mansour (Team Leader)',
+        submittedBy: 'Ahmed Mansour',
+        submittedById: 'stu-2023001',
         submittedAt: isoEarlier,
         approvedBy: 'Dr. Hazem El-Bakry',
         approvedAt: isoEarlier,
-        items: [
-          {
-            id: 'item-a1',
-            label: 'Graduation Project Final Report (PDF)',
-            type: 'report',
-            summary: 'Microgrid optimization architecture, benchmarks, and testing (48 pages).',
-          },
-          {
-            id: 'item-a2',
-            label: 'Defense Presentation Deck',
-            type: 'presentation',
-            summary: '18-slide defense deck covering live system walkthrough and metrics.',
-          },
-        ],
+        items: [sampleFile(report, 'team-alpha-project-report.txt',
+          'Smart Campus Energy & Microgrid Optimizer\n\nThe prototype schedules battery charging and tracks campus energy use. The team tested it with simulated demand and solar generation profiles.')],
       },
       {
         id: 'mat-team-beta',
+        requestId: reportRequest.id,
         teamId: 'team-beta',
-        evaluationId: '*',
         status: 'approved',
-        submittedBy: 'Omar Hassan (Team Leader)',
+        submittedBy: 'Omar Hassan',
+        submittedById: 'stu-2023005',
         submittedAt: isoEarlier,
         approvedBy: 'Dr. Hazem El-Bakry',
         approvedAt: isoEarlier,
-        items: [
-          {
-            id: 'item-b1',
-            label: 'Clinical Triage Documentation & Demo Package',
-            type: 'report',
-            summary: 'Approved technical dossier and clinical evaluation test cases.',
-          },
-          {
-            id: 'item-b2',
-            label: 'System Source Repository Snapshot',
-            type: 'repository',
-            summary: 'Tagged release v1.0 for external committee inspection.',
-          },
-        ],
+        items: [sampleFile(report, 'team-beta-project-report.txt',
+          'Clinical Triage & Arabic Medical NLP Assistant\n\nThe prototype demonstrates an Arabic-language intake workflow using mock cases. The team tested input validation and checked the resulting summaries against sample records.')],
       },
       {
         id: 'mat-team-gamma',
+        requestId: reportRequest.id,
         teamId: 'team-gamma',
-        evaluationId: '*',
         status: 'pending_approval',
-        submittedBy: 'Salma Nabil (Team Leader)',
+        submittedBy: 'Salma Nabil',
+        submittedById: 'stu-2023008',
         submittedAt: isoNow,
-        items: [
-          {
-            id: 'item-g1',
-            label: 'Autonomous Warehouse Report & Slides',
-            type: 'report',
-            summary: 'Submitted by Team Leader; awaiting supervising doctor approval.',
-          },
-        ],
+        items: [sampleFile(report, 'team-gamma-project-report.txt',
+          'Autonomous Warehouse Vision & Routing System\n\nThe prototype maps inventory locations and plans a path through the warehouse simulator. The team tested route updates with blocked aisles and changing pick lists.')],
+      },
+      {
+        id: 'mat-team-alpha-notes',
+        requestId: notesRequest.id,
+        teamId: 'team-alpha',
+        status: 'changes_requested',
+        submittedBy: 'Ahmed Mansour',
+        submittedById: 'stu-2023001',
+        submittedAt: isoEarlier,
+        feedback: 'Please include the startup commands and the expected output for the sample run.',
+        items: [sampleFile(notes, 'team-alpha-demo-notes.txt',
+          'Demo notes\n\nOpen the energy dashboard and load the campus demand example.')],
       },
     ],
     // Pre-seeded sample assignment for Team Beta (Committee 1: 2 of 3 submitted, Dr. Ali pending)

@@ -1,318 +1,108 @@
-import React, { useEffect, useState } from 'react';
-import { Evaluation } from '../types';
-import {
-  PlusCircle,
-  Pencil,
-  UserCheck,
-  Users,
-  ArrowLeft,
-  ArrowRight,
-} from 'lucide-react';
+import { useState } from 'react';
+import { ArrowLeft, ArrowRight, Pencil, Plus } from 'lucide-react';
 import { Badge } from '../components/common/Badge';
-import { formatScoreDisplay, resolveCriterionOwner } from '../utils/committeeCalculations';
+import { CreateEvaluationModal } from '../components/evaluation/CreateEvaluationModal';
 import { useEvaluationStore } from '../context/EvaluationContext';
-import { DynamicEvaluationTable } from '../components/evaluation/DynamicEvaluationTable';
+import type { Evaluation } from '../types';
+import { formatScoreDisplay, resolveCriterionOwner } from '../utils/committeeCalculations';
+import { getEvaluationMaximum } from '../utils/combinedEvaluations';
 
-interface EvaluationsListPageProps {
-  evaluations: Evaluation[];
-  selectedEvaluationId: string | null;
-  onSelectEvaluationId: (id: string | null) => void;
-  selectedTeamId: string;
-  onSelectTeamId: (teamId: string) => void;
-  onOpenCreateEval: () => void;
-  onEditEvaluation: (evaluation: Evaluation) => void;
-  onGoToAssignments: (evaluationId: string) => void;
-}
+export function EvaluationsListPage({ evaluationId }: { evaluationId: string }) {
+  const { state, completeEvaluation, canManageCombinedEvaluations } = useEvaluationStore();
+  const [editor, setEditor] = useState<Evaluation | null | undefined>();
+  const [completionError, setCompletionError] = useState('');
+  const evaluation = state.evaluations.find(({ id }) => id === evaluationId);
 
-export const EvaluationsListPage: React.FC<EvaluationsListPageProps> = ({
-  evaluations,
-  selectedEvaluationId,
-  onSelectEvaluationId,
-  selectedTeamId,
-  onSelectTeamId,
-  onOpenCreateEval,
-  onEditEvaluation,
-  onGoToAssignments,
-}) => {
-  const { state, getTeamEvaluation } = useEvaluationStore();
-  const [viewMode, setViewMode] = useState<'grade' | 'criteria'>('grade');
-
-  const selectedEvaluation = selectedEvaluationId
-    ? evaluations.find((e) => e.id === selectedEvaluationId) || null
-    : null;
-
-  useEffect(() => {
-    if (!selectedTeamId && state.teams.length > 0) {
-      onSelectTeamId(state.teams[0].id);
+  const complete = () => {
+    if (!evaluation) return;
+    try {
+      completeEvaluation(evaluation.id);
+      setCompletionError('');
+    } catch (error) {
+      setCompletionError(error instanceof Error ? error.message : 'Could not complete this evaluation.');
     }
-  }, [selectedTeamId, state.teams, onSelectTeamId]);
+  };
 
-  // Detail View for a Selected Evaluation (Criteria + Doctor Team Grading)
-  if (selectedEvaluation) {
-    const activeTeamId = selectedTeamId || state.teams[0]?.id || '';
-    const teamEval = activeTeamId
-      ? getTeamEvaluation(activeTeamId, selectedEvaluation.id)
-      : null;
-    const teamAssignments = state.assignments.filter(
-      (a) => a.teamId === activeTeamId && a.evaluationId === selectedEvaluation.id,
-    );
-    const hasCommitteeCriteria = selectedEvaluation.criteria.some(
-      (c) => resolveCriterionOwner(c, state.criterionOwners) === 'external_committee',
-    );
-    const totalMax = selectedEvaluation.criteria.reduce((s, c) => s + c.maxScore, 0);
-
-    return (
-      <div className="page-container">
-        <div className="mb-3">
-          <button
-            type="button"
-            className="back-link-btn"
-            onClick={() => onSelectEvaluationId(null)}
-          >
-            <ArrowLeft size={15} />
-            <span>All Evaluations</span>
-          </button>
-        </div>
-
-        <div className="page-header">
-          <div>
-            <div className="assignment-title-row">
-              <h1 className="page-title" style={{ marginBottom: 0 }}>
-                {selectedEvaluation.name}
-              </h1>
-              <span className="eval-period-tag">{selectedEvaluation.period}</span>
-              <Badge variant="neutral">{formatScoreDisplay(totalMax)} pts max</Badge>
-            </div>
-            <p className="page-description mt-2">
-              Manage criteria ownership and enter Doctor scores per team.
-            </p>
-          </div>
-
-          <div className="page-header-actions">
-            {hasCommitteeCriteria && (
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => onGoToAssignments(selectedEvaluation.id)}
-              >
-                <span>Assign Committee</span>
-                <ArrowRight size={14} />
-              </button>
-            )}
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => onEditEvaluation(selectedEvaluation)}
-            >
-              <Pencil size={14} />
-              <span>Edit Criteria</span>
-            </button>
-          </div>
-        </div>
-
-        <div className="eval-subtabs-bar">
-          <button
-            type="button"
-            className={`eval-subtab-btn ${viewMode === 'grade' ? 'active' : ''}`}
-            onClick={() => setViewMode('grade')}
-          >
-            Doctor Team Grading
-          </button>
-          <button
-            type="button"
-            className={`eval-subtab-btn ${viewMode === 'criteria' ? 'active' : ''}`}
-            onClick={() => setViewMode('criteria')}
-          >
-            Criteria ({selectedEvaluation.criteria.length})
-          </button>
-        </div>
-
-        {viewMode === 'criteria' ? (
-          <section className="structured-panel">
-            <div className="table-responsive">
-              <table className="mini-progress-table">
-                <thead>
-                  <tr>
-                    <th>#</th>
-                    <th>Criterion</th>
-                    <th>Description</th>
-                    <th>Evaluator</th>
-                    <th className="text-center">Max Score</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {[...selectedEvaluation.criteria]
-                    .sort((a, b) => a.order - b.order)
-                    .map((c, idx) => {
-                      const isCommittee =
-                        resolveCriterionOwner(c, state.criterionOwners) ===
-                        'external_committee';
-                      return (
-                        <tr key={c.id}>
-                          <td className="text-muted">{idx + 1}</td>
-                          <td>
-                            <strong>{c.name}</strong>
-                          </td>
-                          <td className="text-muted">{c.description || '—'}</td>
-                          <td>
-                            <span
-                              className={`c-owner-pill ${isCommittee ? 'owner-committee' : 'owner-doctor'}`}
-                            >
-                              {isCommittee ? <Users size={11} /> : <UserCheck size={11} />}
-                              {isCommittee ? 'External Committee' : 'Doctor'}
-                            </span>
-                          </td>
-                          <td className="text-center">
-                            <strong>{formatScoreDisplay(c.maxScore)} pts</strong>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        ) : (
-          <div className="evaluation-main-section">
-            <div className="team-selector-bar">
-              <div className="team-selector-pills">
-                {state.teams.map((t) => (
-                  <button
-                    key={t.id}
-                    type="button"
-                    className={`preset-pill ${activeTeamId === t.id ? 'active' : ''}`}
-                    onClick={() => onSelectTeamId(t.id)}
-                  >
-                    {t.name} ({t.students.length})
-                  </button>
-                ))}
-              </div>
-              {teamEval && (
-                <div className="tiny-hint">
-                  Supervisors: {teamEval.team.supervisingDoctors.join(', ')}
-                </div>
-              )}
-            </div>
-
-            {teamEval && (
-              <DynamicEvaluationTable
-                teamId={teamEval.team.id}
-                teamName={teamEval.team.name}
-                evaluationId={teamEval.evaluation.id}
-                evaluationName={teamEval.evaluation.name}
-                criteria={teamEval.evaluation.criteria}
-                initialStudents={teamEval.students}
-                teamAssignments={teamAssignments}
-              />
-            )}
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  // Evaluations Index View
   return (
     <div className="page-container">
+      {evaluation && (
+        <a className="back-link-btn mb-3" href="#evaluations">
+          <ArrowLeft size={15} aria-hidden="true" /> All evaluations
+        </a>
+      )}
       <div className="page-header">
         <div>
-          <h1 className="page-title">Evaluations</h1>
+          <h1 className="page-title">{evaluation?.name ?? 'Evaluations'}</h1>
           <p className="page-description">
-            Create evaluation schemes, assign criteria to Doctors or External Committees, and enter Doctor grades per team.
+            {evaluation
+              ? [evaluation.period, formatScoreDisplay(getEvaluationMaximum(evaluation)) + ' points', evaluation.completedAt && 'Completed'].filter(Boolean).join(' · ')
+              : 'Create evaluations and define their grading criteria.'}
           </p>
         </div>
-
         <div className="page-header-actions">
-          <button type="button" className="btn btn-primary" onClick={onOpenCreateEval}>
-            <PlusCircle size={15} />
-            <span>New Evaluation</span>
-          </button>
+          {evaluation ? (
+            <>
+              {canManageCombinedEvaluations && !evaluation.completedAt && (
+                <button type="button" className="btn btn-secondary" onClick={complete}>Mark Complete</button>
+              )}
+              <button type="button" className="btn btn-primary" onClick={() => setEditor(evaluation)}>
+                <Pencil size={15} aria-hidden="true" /> Edit Evaluation
+              </button>
+            </>
+          ) : (
+            <button type="button" className="btn btn-primary" onClick={() => setEditor(null)}>
+              <Plus size={16} aria-hidden="true" /> New Evaluation
+            </button>
+          )}
         </div>
       </div>
-
-      <section className="structured-panel" style={{ padding: 0, overflow: 'hidden' }}>
-        <div className="table-responsive">
-          <table className="evaluation-table">
-            <thead>
-              <tr>
-                <th>Evaluation</th>
-                <th>Period</th>
-                <th>Criteria &amp; Ownership</th>
-                <th className="text-center">Max Score</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {evaluations.map((ev) => {
-                const totalPoints = ev.criteria.reduce((sum, c) => sum + c.maxScore, 0);
-                return (
-                  <tr
-                    key={ev.id}
-                    className="table-row clickable-row"
-                    onClick={() => {
-                      setViewMode('grade');
-                      onSelectEvaluationId(ev.id);
-                    }}
-                  >
+      {completionError && <p className="form-error-alert mb-3" role="alert">{completionError}</p>}
+      {evaluation ? (
+        <section className="workspace-section" aria-labelledby="evaluation-criteria">
+          <h2 className="panel-title" id="evaluation-criteria">Grading criteria</h2>
+          <div className="table-responsive" role="region" aria-labelledby="evaluation-criteria" tabIndex={0}>
+            <table className="mini-progress-table">
+              <thead>
+                <tr>
+                  <th scope="col">Criterion</th>
+                  <th scope="col">Evaluator</th>
+                  <th scope="col" className="text-center">Max Score</th>
+                </tr>
+              </thead>
+              <tbody>
+                {[...evaluation.criteria].sort((a, b) => a.order - b.order).map((criterion) => (
+                  <tr key={criterion.id}>
                     <td>
-                      <strong>{ev.name}</strong>
-                      <div className="tiny-hint">By {ev.createdBy || 'Doctor'}</div>
+                      <strong>{criterion.name}</strong>
+                      {criterion.description && <p className="tiny-hint">{criterion.description}</p>}
                     </td>
-                    <td>
-                      <span className="eval-period-tag">{ev.period}</span>
-                    </td>
-                    <td>
-                      <div className="member-scores-inline">
-                        {[...ev.criteria]
-                          .sort((a, b) => a.order - b.order)
-                          .map((c) => {
-                            const isComm =
-                              resolveCriterionOwner(c, state.criterionOwners) ===
-                              'external_committee';
-                            return (
-                              <span
-                                key={c.id}
-                                className={`c-owner-pill ${isComm ? 'owner-committee' : 'owner-doctor'}`}
-                              >
-                                {c.name} ({formatScoreDisplay(c.maxScore)}) ·{' '}
-                                {isComm ? 'Committee' : 'Doctor'}
-                              </span>
-                            );
-                          })}
-                      </div>
-                    </td>
-                    <td className="text-center">
-                      <strong>{formatScoreDisplay(totalPoints)}</strong>
-                    </td>
-                    <td onClick={(e) => e.stopPropagation()}>
-                      <div className="link-action-buttons">
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => {
-                            setViewMode('grade');
-                            onSelectEvaluationId(ev.id);
-                          }}
-                        >
-                          Open
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => onEditEvaluation(ev)}
-                          aria-label={`Edit ${ev.name}`}
-                        >
-                          <Pencil size={12} />
-                        </button>
-                      </div>
-                    </td>
+                    <td>{resolveCriterionOwner(criterion, state.criterionOwners) === 'external_committee' ? 'External Committee' : 'Doctor'}</td>
+                    <td className="text-center">{formatScoreDisplay(criterion.maxScore)}</td>
                   </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </section>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : state.evaluations.length ? (
+        <ul className="structured-list" aria-label="Evaluations">
+          {state.evaluations.map((item) => (
+            <li key={item.id} className="structured-list-row">
+              <div className="row-main">
+                <a className="catalog-open" href={'#evaluations/' + encodeURIComponent(item.id)}>
+                  {item.name} <ArrowRight size={14} aria-hidden="true" />
+                </a>
+                <p className="catalog-meta">{item.period} · {item.criteria.length} criteria · {formatScoreDisplay(getEvaluationMaximum(item))} points</p>
+              </div>
+              {item.completedAt && <Badge>Completed</Badge>}
+            </li>
+          ))}
+        </ul>
+      ) : <p className="compact-empty">No evaluations yet.</p>}
+      {editor !== undefined && (
+        <CreateEvaluationModal isOpen editingEvaluation={editor} onClose={() => setEditor(undefined)}
+          onEvaluationCreated={(saved) => { if (!editor) window.location.hash = 'evaluations/' + encodeURIComponent(saved.id); }} />
+      )}
     </div>
   );
-};
+}

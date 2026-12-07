@@ -173,13 +173,12 @@ export const CreateEvaluationModal: React.FC<CreateEvaluationModalProps> = ({
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title={isEditing ? 'Edit Evaluation Scheme' : 'Create New Evaluation'}
-      subtitle="Define evaluation maximum score, criteria, descriptions, and evaluator ownership"
+      title={isEditing ? 'Edit Evaluation' : 'New Evaluation'}
       maxWidth="740px"
     >
       <form onSubmit={handleSubmit} className="eval-form">
         {error && (
-          <div className="form-error-alert">
+          <div className="form-error-alert" role="alert">
             <AlertCircle size={18} />
             <span>{error}</span>
           </div>
@@ -197,7 +196,7 @@ export const CreateEvaluationModal: React.FC<CreateEvaluationModalProps> = ({
               placeholder="e.g. Final Defense Evaluation"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              autoFocus
+              data-dialog-initial-focus
             />
           </div>
 
@@ -231,6 +230,7 @@ export const CreateEvaluationModal: React.FC<CreateEvaluationModalProps> = ({
                 type="button"
                 key={p}
                 className={`preset-pill ${period === p ? 'active' : ''}`}
+                aria-pressed={period === p}
                 onClick={() => setPeriod(p)}
               >
                 {p}
@@ -252,11 +252,11 @@ export const CreateEvaluationModal: React.FC<CreateEvaluationModalProps> = ({
             <div>
               <span className="criteria-title">Evaluation Criteria &amp; Ownership</span>
               <span className="criteria-subtitle">
-                Criteria Sum:{' '}
+                Allocated{' '}
                 <strong className={sumMatchesTarget ? 'text-success' : 'text-danger'}>
                   {formatScoreDisplay(totalCriteriaScore)} pts
                 </strong>{' '}
-                / Target Max: <strong>{formatScoreDisplay(targetMax)} pts</strong>
+                of <strong>{formatScoreDisplay(targetMax)} pts</strong>
                 {!sumMatchesTarget && ' (Must match evaluation maximum)'}
               </span>
             </div>
@@ -273,21 +273,22 @@ export const CreateEvaluationModal: React.FC<CreateEvaluationModalProps> = ({
           <div className="criteria-list">
             {criteria.map((crit, idx) => (
               <div key={crit.id} className="criterion-editor-card">
-                <div className="criterion-row criterion-row-owner">
-                  <span className="crit-num">#{idx + 1}</span>
+                <div className="criterion-fields">
                   <input
                     type="text"
                     className="form-input crit-name"
-                    placeholder="Criterion Name (e.g. Oral Examination)"
+                    aria-label={`Criterion ${idx + 1} name`}
+                    placeholder="Criterion name"
                     value={crit.name}
                     onChange={(e) =>
                       handleCriterionChange(crit.id, 'name', e.target.value)
                     }
                   />
-                  <div className="owner-toggle-group" role="group" aria-label="Criterion owner">
+                  <div className="owner-toggle-group" role="group" aria-label={`Grade source for criterion ${idx + 1}`}>
                     <button
                       type="button"
                       className={`owner-toggle-btn ${crit.owner === 'doctor' ? 'active-doctor' : ''}`}
+                      aria-pressed={crit.owner === 'doctor'}
                       onClick={() => handleCriterionChange(crit.id, 'owner', 'doctor')}
                     >
                       <UserCheck size={13} />
@@ -296,6 +297,7 @@ export const CreateEvaluationModal: React.FC<CreateEvaluationModalProps> = ({
                     <button
                       type="button"
                       className={`owner-toggle-btn ${crit.owner === 'external_committee' ? 'active-committee' : ''}`}
+                      aria-pressed={crit.owner === 'external_committee'}
                       onClick={() =>
                         handleCriterionChange(crit.id, 'owner', 'external_committee')
                       }
@@ -310,6 +312,7 @@ export const CreateEvaluationModal: React.FC<CreateEvaluationModalProps> = ({
                       min="0.5"
                       step="0.5"
                       className="form-input crit-score"
+                      aria-label={`Maximum points for criterion ${idx + 1}`}
                       placeholder="Max"
                       value={crit.maxScore}
                       onChange={(e) =>
@@ -322,7 +325,7 @@ export const CreateEvaluationModal: React.FC<CreateEvaluationModalProps> = ({
                     type="button"
                     className="crit-remove-btn"
                     onClick={() => handleRemoveCriterion(crit.id)}
-                    title="Remove criterion"
+                    aria-label={`Remove criterion ${idx + 1}`}
                     disabled={criteria.length <= 1}
                   >
                     <Trash2 size={16} />
@@ -331,7 +334,8 @@ export const CreateEvaluationModal: React.FC<CreateEvaluationModalProps> = ({
                 <input
                   type="text"
                   className="form-input crit-desc-input"
-                  placeholder="Optional description or grading guidance..."
+                  aria-label={`Description for criterion ${idx + 1}`}
+                  placeholder="Grading guidance (optional)"
                   value={crit.description}
                   onChange={(e) =>
                     handleCriterionChange(crit.id, 'description', e.target.value)

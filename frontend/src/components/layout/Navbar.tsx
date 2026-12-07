@@ -7,6 +7,7 @@ import { useEvaluationStore } from '../../context/EvaluationContext';
 interface NavbarProps {
   pageTitle: string;
   showMenuButton?: boolean;
+  isMobileMenuOpen?: boolean;
   onToggleMobileMenu?: () => void;
   onSelectDemoUser: (user: DemoUser) => void;
   isMailboxOpen: boolean;
@@ -16,6 +17,7 @@ interface NavbarProps {
 export const Navbar: React.FC<NavbarProps> = ({
   pageTitle,
   showMenuButton = false,
+  isMobileMenuOpen = false,
   onToggleMobileMenu,
   onSelectDemoUser,
   isMailboxOpen,
@@ -40,17 +42,19 @@ export const Navbar: React.FC<NavbarProps> = ({
             type="button"
             className="mobile-menu-btn"
             onClick={onToggleMobileMenu}
-            aria-label="Open navigation menu"
+            aria-label={isMobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+            aria-expanded={isMobileMenuOpen}
+            aria-controls="workspace-navigation"
           >
             <Menu size={20} />
           </button>
         ) : (
-          <span className="grouve-brand-mark">G</span>
+          <span className="grouve-brand-mark" aria-hidden="true">G</span>
         )}
 
         <div className="navbar-context">
-          <span className="navbar-context-label">Grouve</span>
-          <span className="navbar-context-sep">/</span>
+          {!showMenuButton && <span className="navbar-context-label">Grouve</span>}
+          {!showMenuButton && <span className="navbar-context-sep" aria-hidden="true">/</span>}
           <span className="navbar-context-title">{pageTitle}</span>
         </div>
       </div>
@@ -60,7 +64,9 @@ export const Navbar: React.FC<NavbarProps> = ({
           type="button"
           className={`btn btn-sm ${isMailboxOpen ? 'btn-primary' : 'btn-secondary'}`}
           onClick={onToggleMailbox}
-          title="Open Simulated Demo Mailbox"
+          aria-label={isMailboxOpen ? 'Close demo mailbox' : 'Open demo mailbox'}
+          aria-pressed={isMailboxOpen}
+          title={isMailboxOpen ? 'Close Demo Mailbox' : 'Open Demo Mailbox'}
         >
           <Mail size={14} />
           <span className="hide-xs">Demo Mailbox</span>

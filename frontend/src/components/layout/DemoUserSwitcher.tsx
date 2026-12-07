@@ -14,6 +14,7 @@ export const DemoUserSwitcher: React.FC<DemoUserSwitcherProps> = ({
   const [isOpen, setIsOpen] = useState(false);
   const [query, setQuery] = useState('');
   const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
@@ -22,7 +23,9 @@ export const DemoUserSwitcher: React.FC<DemoUserSwitcherProps> = ({
       }
     };
     const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setIsOpen(false);
+      if (e.key !== 'Escape') return;
+      if (containerRef.current?.contains(document.activeElement)) triggerRef.current?.focus();
+      setIsOpen(false);
     };
     document.addEventListener('mousedown', handleOutside);
     window.addEventListener('keydown', handleEsc);
@@ -64,8 +67,10 @@ export const DemoUserSwitcher: React.FC<DemoUserSwitcherProps> = ({
       <button
         type="button"
         className="user-switcher-trigger"
+        ref={triggerRef}
         onClick={() => setIsOpen((v) => !v)}
         aria-expanded={isOpen}
+        aria-label={`Switch demo user, currently ${activeUser.name}, ${activeUser.roleLabel}`}
         title="Demo User Switcher"
       >
         <span className="switcher-avatar">{activeUser.name.charAt(0)}</span>
@@ -86,7 +91,6 @@ export const DemoUserSwitcher: React.FC<DemoUserSwitcherProps> = ({
               <UserCog size={14} />
               <span>Demo User Switcher</span>
             </div>
-            <span className="switcher-demo-note">Preserves all data</span>
           </div>
 
           <div className="switcher-search-box">
@@ -94,7 +98,8 @@ export const DemoUserSwitcher: React.FC<DemoUserSwitcherProps> = ({
             <input
               type="text"
               className="switcher-search-input"
-              placeholder="Search user, role, or committee..."
+              placeholder="Search users"
+              aria-label="Search by name, role, or committee"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               autoFocus
